@@ -648,7 +648,9 @@ export const ChartTrending = () => {
                   <TableCell className="hidden lg:table-cell">
                     <Text
                       className="text-muted-foreground"
-                      value={track.playcount.toLocaleString()}
+                      value={
+                        track.playcount ? track.playcount.toLocaleString() : "-"
+                      }
                     />
                   </TableCell>
                   <TableCell>

@@ -89,7 +89,7 @@ const DEFAULT_FORM: FormState = {
   is_public: false,
   playlist_name: "",
   blend_users: null,
-  provider: "lastfm",
+  provider: "listenbrainz",
 };
 
 const STRATEGIES: { label: string; value: RecommendationStrategy }[] = [
