@@ -30,6 +30,12 @@ description: Common failure modes and where to look.
 - Recommendation `Play` is disabled when the music-server user lacks the matching Last.fm/ListenBrainz username.
 - `blend` needs at least 2 blend users and forces public visibility.
 
+## Last.fm recommendations fail
+
+- From 1 December 2026, Last.fm requires a Pro subscription to hold an API key. A non-Pro key makes Last.fm-backed recommendation rules fail.
+- If Last.fm rejects the key, saving a music-server user with a Last.fm username returns HTTP 502 with the key-rejection message instead of an invalid-username error.
+- Switch that recommendation rule to ListenBrainz, which needs no Last.fm Pro.
+
 ## Auth / SSO
 
 - A restart invalidates in-flight SSO logins -> start the Authentik login again.
