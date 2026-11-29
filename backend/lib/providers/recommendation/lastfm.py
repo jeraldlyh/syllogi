@@ -7,8 +7,8 @@ import httpx
 from fastapi import HTTPException, status
 
 from lib.cache import cached_method
-from lib.env import get_environment_variable
 from lib.models.common import RecommendationTrack
+from lib.providers.client.lastfm import LastFMClient
 from lib.providers.recommendation.base import RecommendationSourceProvider
 
 logger = logging.getLogger(__name__)
@@ -28,57 +28,8 @@ def _extract_year(track: dict[str, Any]) -> str:
         return ""
 
 
-class LastFMRecommendationProvider(RecommendationSourceProvider):
+class LastFMRecommendationProvider(LastFMClient, RecommendationSourceProvider):
     """Recommendation source provider backed by the Last.fm API."""
-
-    async def _http(
-        self,
-        path: str = "",
-        method: str = "GET",
-        params: dict[str, Any] | None = None,
-        headers: dict[str, Any] | None = None,
-        json: dict[str, Any] | list[Any] | None = None,
-        data: dict[str, Any] | None = None,
-        timeout: float = 30.0,
-    ) -> Any:
-        """HTTP helper for the Last.fm API."""
-
-        base_headers = {
-            "Content-Type": "application/json",
-        }
-        api_key = get_environment_variable("LASTFM_API_KEY", ignore_error=False)
-        api_url = get_environment_variable("LASTFM_URL", ignore_error=False)
-
-        default_params = {
-            "api_key": api_key,
-            "format": "json",
-        }
-        default_params.update(params or {})
-
-        async with httpx.AsyncClient() as client:
-            response = await client.request(
-                method=method.upper(),
-                url=f"{api_url}{path}",
-                headers={**base_headers, **(headers or {})},
-                params={**default_params},
-                json=json,
-                data=data,
-                timeout=timeout,
-            )
-        response.raise_for_status()
-
-        if response.status_code == 204 or not response.content:
-            return None
-        return response.json()
-
-    def _get_nested_value(self, data: Any, path: str) -> Any:
-        value: Any = data
-
-        for key in path.split("."):
-            if not isinstance(value, dict):
-                return None
-            value = value.get(key)
-        return value
 
     async def _get_tracks_paginated(
         self,

@@ -7,7 +7,7 @@ from lib.env import (
     is_jellyfin_configured,
     is_navidrome_configured,
 )
-from lib.models.provider import ProviderError
+from lib.models.provider import ProviderAuthError, ProviderError
 from lib.providers.playlist.base import MusicPlaylistProvider
 from lib.providers.playlist.jellyfin import JellyfinProvider
 from lib.providers.playlist.navidrome import NavidromeProvider
@@ -77,13 +77,9 @@ def get_recommendation_provider(
 ) -> RecommendationSourceProvider:
     """Return the recommendation source provider for the given provider type."""
 
-    if provider == RecommendationProvider.listenbrainz:
-        from lib.providers.recommendation.listenbrainz import (
-            ListenBrainzRecommendationProvider,
-        )
-
-        return ListenBrainzRecommendationProvider()
-    return LastFMRecommendationProvider()
+    if provider == RecommendationProvider.lastfm:
+        return LastFMRecommendationProvider()
+    return ListenBrainzRecommendationProvider()
 
 
 async def validate_recommendation_provider_username(
@@ -92,7 +88,15 @@ async def validate_recommendation_provider_username(
     """Validate that the provided usernames is valid."""
 
     if lastfm:
-        is_valid = await LastFMRecommendationProvider().verify_username(username=lastfm)
+        try:
+            is_valid = await LastFMRecommendationProvider().verify_username(
+                username=lastfm
+            )
+        except ProviderAuthError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(e),
+            ) from e
 
         if not is_valid:
             raise HTTPException(
