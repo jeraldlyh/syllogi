@@ -8,6 +8,7 @@ from db.models.user import User
 from db.session import SessionDep
 from db.user import count_users, create_user, get_user_by_username
 from lib.auth import (
+    ACCESS_TOKEN_COOKIE_MAX_AGE,
     _get_password_hash,
     authenticate_user,
     create_access_token,
@@ -103,7 +104,11 @@ async def login(
         )
     access_token = create_access_token(data={"sub": user.username})
     response.set_cookie(
-        key="access_token", value=access_token, httponly=True, samesite="lax"
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
     )
 
     return Token(access_token=access_token, token_type="bearer")
@@ -165,7 +170,12 @@ async def register(response: Response, session: SessionDep, item: RegisterUserRe
 
     create_user(session=session, user=new_user)
     access_token = create_access_token(data={"sub": new_user.username})
-    response.set_cookie(key="access_token", value=access_token, httponly=True)
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
+    )
 
     return Token(access_token=access_token, token_type="bearer")
 

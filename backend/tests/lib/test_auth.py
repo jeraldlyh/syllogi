@@ -1,14 +1,60 @@
 from datetime import UTC, datetime, timedelta
+from http.cookies import SimpleCookie
+from typing import Annotated
 
 import jwt
+import pytest
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine
+from starlette.requests import Request
+from starlette.responses import Response
 
+from db.models.user import User
+from db.session import get_session
 from lib.auth import (
+    ACCESS_TOKEN_COOKIE_MAX_AGE,
+    ACCESS_TOKEN_MAX_LIFETIME,
     ALGORITHM,
     AUTH_SECRET_KEY,
     _get_password_hash,
     _verify_password,
     create_access_token,
+    get_current_user,
 )
+
+
+@pytest.fixture(name="session")
+def session_fixture():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        yield session
+
+
+@pytest.fixture(name="user")
+def user_fixture(session):
+    user = User(username="alice", password="", oauth_id=None, is_admin=False)
+    session.add(user)
+    session.commit()
+    return user
+
+
+def _cookie_request(token: str) -> Request:
+    return Request(
+        {"type": "http", "headers": [(b"cookie", f"access_token={token}".encode())]}
+    )
+
+
+def _renewed_token(response: Response) -> str:
+    cookie = SimpleCookie()
+    cookie.load(response.headers["set-cookie"])
+    return cookie["access_token"].value
 
 
 class TestPasswordHashing:
@@ -43,17 +89,13 @@ class TestPasswordHashing:
 class TestCreateAccessToken:
     def test_creates_valid_jwt(self):
         token = create_access_token({"sub": "alice"})
-        payload = jwt.decode(
-            token, AUTH_SECRET_KEY, algorithms=[ALGORITHM]
-        )
+        payload = jwt.decode(token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
 
         assert payload["sub"] == "alice"
 
     def test_token_contains_expiry(self):
         token = create_access_token({"sub": "alice"})
-        payload = jwt.decode(
-            token, AUTH_SECRET_KEY, algorithms=[ALGORITHM]
-        )
+        payload = jwt.decode(token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
 
         assert "exp" in payload
 
@@ -62,9 +104,7 @@ class TestCreateAccessToken:
         token = create_access_token(
             {"sub": "alice"}, expires_delta=timedelta(minutes=60)
         )
-        payload = jwt.decode(
-            token, AUTH_SECRET_KEY, algorithms=[ALGORITHM]
-        )
+        payload = jwt.decode(token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
 
         exp = datetime.fromtimestamp(payload["exp"], tz=UTC)
         delta = exp - before.replace(tzinfo=UTC)
@@ -74,12 +114,111 @@ class TestCreateAccessToken:
     def test_default_expires_delta(self):
         before = datetime.now(UTC)
         token = create_access_token({"sub": "alice"})
-        payload = jwt.decode(
-            token, AUTH_SECRET_KEY, algorithms=[ALGORITHM]
-        )
+        payload = jwt.decode(token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
 
         exp = datetime.fromtimestamp(payload["exp"], tz=UTC)
         delta = exp - before.replace(tzinfo=UTC)
 
         assert abs(delta.total_seconds() - 1800) < 5
 
+
+class TestGetCurrentUserRenewal:
+    def test_renews_token_near_expiry(self, session, user):
+        token = create_access_token(
+            {"sub": user.username}, expires_delta=timedelta(minutes=5)
+        )
+        response = Response()
+
+        current_user = get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        assert current_user is not None
+        old_payload = jwt.decode(token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
+        cookie = SimpleCookie()
+        cookie.load(response.headers["set-cookie"])
+        new_payload = jwt.decode(
+            cookie["access_token"].value, AUTH_SECRET_KEY, algorithms=[ALGORITHM]
+        )
+
+        assert new_payload["exp"] > old_payload["exp"]
+        assert cookie["access_token"]["max-age"] == str(ACCESS_TOKEN_COOKIE_MAX_AGE)
+
+    def test_does_not_renew_token_far_from_expiry(self, session, user):
+        token = create_access_token({"sub": user.username})
+        response = Response()
+
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        assert "set-cookie" not in response.headers
+
+    def test_does_not_renew_token_past_absolute_cap(self, session, user):
+        token = create_access_token(
+            {"sub": user.username},
+            expires_delta=timedelta(minutes=5),
+            issued_at=datetime.now(UTC)
+            - ACCESS_TOKEN_MAX_LIFETIME
+            - timedelta(hours=1),
+        )
+        response = Response()
+
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        assert "set-cookie" not in response.headers
+
+    def test_renewal_preserves_iat_and_sub(self, session, user):
+        token = create_access_token(
+            {"sub": user.username},
+            expires_delta=timedelta(minutes=5),
+            issued_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        response = Response()
+
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        old_payload = jwt.decode(token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
+        new_payload = jwt.decode(
+            _renewed_token(response), AUTH_SECRET_KEY, algorithms=[ALGORITHM]
+        )
+
+        assert new_payload["iat"] == old_payload["iat"]
+        assert new_payload["sub"] == user.username
+
+    def test_expired_token_raises_401(self, session, user):
+        token = create_access_token(
+            {"sub": user.username}, expires_delta=timedelta(minutes=-1)
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            get_current_user(
+                session=session, request=_cookie_request(token), response=Response()
+            )
+
+        assert exc_info.value.status_code == 401
+
+
+class TestRenewalThroughFastAPI:
+    def test_renewed_cookie_is_attached_to_response(self, session, user):
+        app = FastAPI()
+
+        @app.get("/api/me")
+        def read_me(current_user: Annotated[User, Depends(get_current_user)]):
+            return {"username": current_user.username}
+
+        app.dependency_overrides[get_session] = lambda: session
+        token = create_access_token(
+            {"sub": user.username}, expires_delta=timedelta(minutes=5)
+        )
+
+        response = TestClient(app).get(
+            "/api/me", headers={"cookie": f"access_token={token}"}
+        )
+
+        assert response.status_code == 200
+        assert "set-cookie" in response.headers

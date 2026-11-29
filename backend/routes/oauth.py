@@ -6,6 +6,7 @@ from fastapi.responses import RedirectResponse
 
 from db.session import SessionDep
 from lib.auth import (
+    ACCESS_TOKEN_COOKIE_MAX_AGE,
     create_access_token,
     get_or_create_oauth_user,
 )
@@ -144,6 +145,10 @@ async def oauth_callback(
         url=str(get_environment_variable("NEXT_PUBLIC_URL")), status_code=302
     )
     redirect_response.set_cookie(
-        key="access_token", value=access_token, httponly=True, samesite="lax"
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
     )
     return redirect_response

@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from pwdlib import PasswordHash
 
 from db.models.user import User
@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 AUTH_SECRET_KEY = str(get_environment_variable("AUTH_SECRET_KEY", ignore_error=False))
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
+ACCESS_TOKEN_COOKIE_MAX_AGE = ACCESS_TOKEN_EXPIRE_MINUTES * 60
+ACCESS_TOKEN_RENEW_THRESHOLD = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES // 2)
+ACCESS_TOKEN_MAX_LIFETIME = timedelta(days=7)
 HASH = PasswordHash.recommended()
 
 
@@ -50,24 +53,56 @@ def authenticate_user(session: SessionDep, username: str, password: str) -> User
 def create_access_token(
     data: dict,
     expires_delta: timedelta = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    issued_at: datetime | None = None,
 ) -> str:
     """Create a JWT access token."""
     to_encode = data.copy()
+    now = datetime.now(UTC)
 
     if expires_delta:
-        expire = datetime.now(UTC) + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.now(UTC) + timedelta(minutes=15)
+        expire = now + timedelta(minutes=15)
 
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "iat": issued_at or now})
     encoded_jwt = jwt.encode(to_encode, AUTH_SECRET_KEY, algorithm=ALGORITHM)
 
     return encoded_jwt
 
 
+def _renew_access_token(response: Response, payload: dict, username: str) -> None:
+    """Set a fresh cookie when the token is near expiry and within the session cap."""
+    issued_at = payload.get("iat")
+    expires_at = payload.get("exp")
+
+    if issued_at is None or expires_at is None:
+        return
+
+    now = datetime.now(UTC).timestamp()
+
+    if now - issued_at > ACCESS_TOKEN_MAX_LIFETIME.total_seconds():
+        return
+
+    if expires_at - now >= ACCESS_TOKEN_RENEW_THRESHOLD.total_seconds():
+        return
+
+    token = create_access_token(
+        data={"sub": username},
+        issued_at=datetime.fromtimestamp(issued_at, tz=UTC),
+    )
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
+    )
+
+
 def get_current_user(
     session: SessionDep,
     request: Request,
+    response: Response,
 ) -> User | None:
     """Get the current user from a JWT token."""
     unauthorized_exception = HTTPException(
@@ -107,6 +142,9 @@ def get_current_user(
         if user is None:
             logger.warning(f"User not found for username: {username}")
             raise unauthorized_exception
+
+        if access_token is not None:
+            _renew_access_token(response=response, payload=payload, username=username)
         return user
     except jwt.InvalidTokenError:
         raise unauthorized_exception
