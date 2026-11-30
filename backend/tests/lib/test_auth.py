@@ -5,6 +5,7 @@ from typing import Annotated
 import jwt
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
@@ -18,11 +19,20 @@ from lib.auth import (
     ACCESS_TOKEN_MAX_LIFETIME,
     ALGORITHM,
     AUTH_SECRET_KEY,
+    _auth_table,
     _get_password_hash,
     _verify_password,
     create_access_token,
     get_current_user,
 )
+from routes.auth import login, logout
+
+
+@pytest.fixture(autouse=True)
+def _clear_auth_table():
+    _auth_table.clear()
+    yield
+    _auth_table.clear()
 
 
 @pytest.fixture(name="session")
@@ -265,6 +275,120 @@ class TestGetCurrentUserRenewal:
             )
 
         assert exc_info.value.status_code == 401
+
+
+class TestLogoutRevocation:
+    def test_token_issued_before_logout_is_rejected(self, session, user):
+        token = create_access_token({"sub": user.username})
+
+        logout(request=_cookie_request(token), response=Response())
+
+        with pytest.raises(HTTPException) as exc_info:
+            get_current_user(
+                session=session,
+                request=_cookie_request(token),
+                response=Response(),
+            )
+
+        assert exc_info.value.status_code == 401
+
+    def test_renewal_minted_before_logout_is_rejected(self, session, user):
+        token = create_access_token(
+            {"sub": user.username},
+            expires_delta=timedelta(minutes=5),
+            issued_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        response = Response()
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+        renewed_token = _renewed_token(response)
+
+        assert renewed_token != token
+
+        logout(request=_cookie_request(token), response=Response())
+
+        with pytest.raises(HTTPException) as exc_info:
+            get_current_user(
+                session=session,
+                request=_cookie_request(renewed_token),
+                response=Response(),
+            )
+
+        assert exc_info.value.status_code == 401
+
+    def test_token_without_iat_rejected_after_logout(self, session, user):
+        logout(
+            request=_cookie_request(create_access_token({"sub": user.username})),
+            response=Response(),
+        )
+        token = jwt.encode(
+            {"sub": user.username, "exp": datetime.now(UTC) + timedelta(minutes=5)},
+            AUTH_SECRET_KEY,
+            algorithm=ALGORITHM,
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            get_current_user(
+                session=session, request=_cookie_request(token), response=Response()
+            )
+
+        assert exc_info.value.status_code == 401
+
+    async def test_login_after_logout_is_accepted(self, session, user):
+        user.password = _get_password_hash("secret")
+        session.add(user)
+        session.commit()
+
+        logout(
+            request=_cookie_request(create_access_token({"sub": user.username})),
+            response=Response(),
+        )
+
+        token = (
+            await login(
+                response=Response(),
+                session=session,
+                form_data=OAuth2PasswordRequestForm(
+                    username=user.username, password="secret"
+                ),
+            )
+        ).access_token
+
+        current_user = get_current_user(
+            session=session, request=_cookie_request(token), response=Response()
+        )
+
+        assert current_user.username == user.username
+
+    def test_logout_with_malformed_or_expired_token_succeeds(self):
+        expired = create_access_token(
+            {"sub": "alice"}, expires_delta=timedelta(minutes=-1)
+        )
+
+        for token in ("not-a-jwt", expired):
+            response = Response()
+
+            result = logout(request=_cookie_request(token), response=response)
+
+            assert result == "Logged out successfully"
+            assert "access_token" in response.headers["set-cookie"]
+
+    def test_revoked_token_is_not_renewed(self, session, user):
+        token = create_access_token(
+            {"sub": user.username}, expires_delta=timedelta(minutes=5)
+        )
+        logout(request=_cookie_request(token), response=Response())
+        response = Response()
+
+        with pytest.raises(HTTPException):
+            get_current_user(
+                session=session,
+                request=_cookie_request(token),
+                response=response,
+            )
+
+        assert "set-cookie" not in response.headers
 
 
 class TestRenewalThroughFastAPI:

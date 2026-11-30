@@ -1,5 +1,6 @@
 from typing import Annotated
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
@@ -9,10 +10,14 @@ from db.session import SessionDep
 from db.user import count_users, create_user, get_user_by_username
 from lib.auth import (
     ACCESS_TOKEN_COOKIE_MAX_AGE,
+    ALGORITHM,
+    AUTH_SECRET_KEY,
     _get_password_hash,
     authenticate_user,
+    clear_logout,
     create_access_token,
     get_current_user,
+    record_logout,
 )
 
 router = APIRouter()
@@ -103,6 +108,7 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
     access_token = create_access_token(data={"sub": user.username})
+    clear_logout(user.username)
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -170,6 +176,7 @@ async def register(response: Response, session: SessionDep, item: RegisterUserRe
 
     create_user(session=session, user=new_user)
     access_token = create_access_token(data={"sub": new_user.username})
+    clear_logout(new_user.username)
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -196,10 +203,22 @@ async def register(response: Response, session: SessionDep, item: RegisterUserRe
     },
 )
 def logout(request: Request, response: Response):
-    if request.cookies.get("access_token") is None:
+    access_token = request.cookies.get("access_token")
+
+    if access_token is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
         )
+
+    try:
+        payload = jwt.decode(access_token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
+        username = payload.get("sub")
+
+        if username is not None:
+            record_logout(username)
+    except jwt.InvalidTokenError:
+        pass  # Nothing to revoke, but the cookie must still be cleared.
+
     response.delete_cookie(key="access_token")
     return "Logged out successfully"

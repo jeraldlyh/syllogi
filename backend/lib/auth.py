@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import jwt
+from cachetools import TTLCache
 from fastapi import Depends, HTTPException, Request, Response, status
 from pwdlib import PasswordHash
 
@@ -28,6 +29,11 @@ ACCESS_TOKEN_RENEW_THRESHOLD = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES // 
 ACCESS_TOKEN_MAX_LIFETIME = timedelta(days=7)
 HASH = PasswordHash.recommended()
 
+# TODO: store sessions in db
+_auth_table: TTLCache[str, datetime] = TTLCache(
+    maxsize=1024, ttl=ACCESS_TOKEN_COOKIE_MAX_AGE
+)
+
 
 def _get_password_hash(password: str) -> str:
     """Hash a password using the recommended hasher."""
@@ -37,6 +43,27 @@ def _get_password_hash(password: str) -> str:
 def _verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a plain password against a hashed password."""
     return HASH.verify(plain_password, hashed_password)
+
+
+def record_logout(username: str) -> None:
+    """Record a logout cutoff for the user."""
+    _auth_table[username] = datetime.now(UTC)
+
+
+def clear_logout(username: str) -> None:
+    """Drop the logout cutoff after a successful login."""
+    _auth_table.pop(username, None)
+
+
+def _is_revoked(username: str, payload: dict) -> bool:
+    """Check whether the token was issued at or before the user's last logout."""
+    cutoff = _auth_table.get(username)
+
+    if cutoff is None:
+        return False
+
+    issued_at = payload.get("iat")
+    return issued_at is None or issued_at <= cutoff.timestamp()
 
 
 def authenticate_user(session: SessionDep, username: str, password: str) -> User | None:
@@ -148,6 +175,10 @@ def get_current_user(
 
         if username is None:
             logger.warning("Access token missing 'sub' claim")
+            raise unauthorized_exception
+
+        if _is_revoked(username, payload):
+            logger.warning(f"Access token revoked for username: {username}")
             raise unauthorized_exception
 
         user = get_user_by_username(session=session, username=username)
