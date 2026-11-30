@@ -6,41 +6,20 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import { Dot, LogOut } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { LogOut } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useMe } from "@/hooks/useMe";
 import { useSlskdHealth } from "@/hooks/useSlskdHealth";
-import { useSyncSessions } from "@/hooks/useSyncSessions";
 import { cn } from "@/lib/utils";
 
 export function DashboardHeader() {
   const navigate = useNavigate();
-  const { data, isError, isLoading } = useSyncSessions();
   const { data: currentUser } = useMe();
   const { data: slskdHealth } = useSlskdHealth();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-
-  const formatLastSyncedTime = (date: Date): string => {
-    const diff = (new Date().getTime() - date.getTime()) / 1000;
-    const minutes = Math.floor(diff / 60);
-    const hours = Math.floor(minutes / 60);
-    const days = Math.floor(hours / 24);
-    const months = Math.floor(days / 30);
-    const years = Math.floor(months / 12);
-
-    const rtf = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
-
-    if (years > 0) return rtf.format(0 - years, "year");
-    if (months > 0) return rtf.format(0 - months, "month");
-    if (days > 0) return rtf.format(0 - days, "day");
-    if (hours > 0) return rtf.format(0 - hours, "hour");
-    if (minutes > 0) return rtf.format(0 - minutes, "minute");
-
-    return "just now";
-  };
 
   const handleLogout = async (): Promise<void> => {
     if (isLoggingOut) return;
@@ -76,10 +55,6 @@ export function DashboardHeader() {
     }
   };
 
-  if (isError || isLoading) {
-    return <></>;
-  }
-
   return (
     <header className="flex gap-4 items-center justify-between">
       <div className="flex items-center gap-3">
@@ -94,13 +69,6 @@ export function DashboardHeader() {
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
             syllogi
           </h1>
-          <Text
-            muted
-            disableViewport
-            value={`Last sync ${formatLastSyncedTime(
-              new Date(data && data.length > 0 ? data[0].finished_at : ""),
-            )}`}
-          />
           {slskdHealth?.configured && (
             <Tooltip>
               <TooltipTrigger asChild>
