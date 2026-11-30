@@ -1,6 +1,8 @@
 import httpx
+import pytest
 import respx
 
+from lib.models.provider import ProviderAuthError
 from lib.providers.metadata.lastfm import LastFMMetadataProvider
 from tests.lib.providers.conftest import load_fixture
 
@@ -287,6 +289,72 @@ class TestGetAlbumInfo:
             assert track.track_name is not None
             assert track.duration_ms is not None
             assert track.album_name is not None
+
+
+class TestAuthErrors:
+    @respx.mock
+    async def test_forbidden_raises_auth_error(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(403)
+        )
+
+        with pytest.raises(ProviderAuthError, match="Last.fm Pro"):
+            await _make_provider().get_chart_top_tracks()
+
+    @respx.mock
+    async def test_invalid_key_names_invalid_key(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(
+                200, json={"error": 10, "message": "Invalid API key"}
+            )
+        )
+
+        with pytest.raises(ProviderAuthError, match="invalid") as exc_info:
+            await _make_provider().get_chart_top_tracks()
+
+        assert "Pro" not in str(exc_info.value)
+
+    @respx.mock
+    async def test_suspended_key_raises_auth_error(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(
+                200, json={"error": 26, "message": "Suspended API key"}
+            )
+        )
+
+        with pytest.raises(ProviderAuthError, match="suspended") as exc_info:
+            await _make_provider().get_chart_top_tracks()
+
+        assert "Pro" not in str(exc_info.value)
+
+    @respx.mock
+    async def test_rate_limit_does_not_raise_auth_error(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "error": 29,
+                    "message": (
+                        "Rate Limit Exceeded - This application has made too many "
+                        "requests in a short period. If this is your API key, see "
+                        "https://www.last.fm/api/tos#4.4 for more information."
+                    ),
+                },
+            )
+        )
+
+        result = await _make_provider().get_chart_top_tracks()
+
+        assert result == []
+
+    @respx.mock
+    async def test_non_auth_error_still_raises_http_error(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(500)
+        )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await _make_provider().get_chart_top_tracks()
 
 
 class TestGetChartTopTracks:

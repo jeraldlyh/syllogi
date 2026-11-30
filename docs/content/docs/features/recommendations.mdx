@@ -1,6 +1,6 @@
 ---
 title: Recommendations
-description: Generate a playlist from your Last.fm listening history.
+description: Generate a playlist from your listening history.
 ---
 
 <Tabs items={['Desktop', 'Mobile']}>
@@ -27,10 +27,10 @@ Generates a playlist in your music server from your scrobble history. The existi
 
 ## Sources
 
-Each rule picks one listening-history source:
+Each rule picks one listening-history source. New rules default to ListenBrainz; existing rules keep the source they were created with.
 
-- **Last.fm** (requires `LASTFM_API_KEY`): top tracks, recents, similar tracks, charts.
-- **ListenBrainz** (requires `LISTENBRAINZ_API_KEY`): same strategies against your ListenBrainz history.
+- **ListenBrainz** (requires `LISTENBRAINZ_API_KEY`): the default. Same strategies against your ListenBrainz history. Free, and no Last.fm Pro needed.
+- **Last.fm** (requires `LASTFM_API_KEY` and, from 1 December 2026, a Last.fm Pro subscription): still selectable. Top tracks, recents, similar tracks.
 
 The Play button is disabled until the music-server user has the matching Last.fm or ListenBrainz username set (see [Users & Auth](/docs/usage/users-auth)).
 

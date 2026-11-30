@@ -1,9 +1,11 @@
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, Request, status
+from cachetools import TTLCache
+from fastapi import Depends, HTTPException, Request, Response, status
 from pwdlib import PasswordHash
 
 from db.models.user import User
@@ -22,7 +24,15 @@ logger = logging.getLogger(__name__)
 AUTH_SECRET_KEY = str(get_environment_variable("AUTH_SECRET_KEY", ignore_error=False))
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
+ACCESS_TOKEN_COOKIE_MAX_AGE = ACCESS_TOKEN_EXPIRE_MINUTES * 60
+ACCESS_TOKEN_RENEW_THRESHOLD = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES // 2)
+ACCESS_TOKEN_MAX_LIFETIME = timedelta(days=7)
 HASH = PasswordHash.recommended()
+
+# TODO: store sessions in db
+_auth_table: TTLCache[str, datetime] = TTLCache(
+    maxsize=1024, ttl=ACCESS_TOKEN_COOKIE_MAX_AGE
+)
 
 
 def _get_password_hash(password: str) -> str:
@@ -33,6 +43,27 @@ def _get_password_hash(password: str) -> str:
 def _verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a plain password against a hashed password."""
     return HASH.verify(plain_password, hashed_password)
+
+
+def record_logout(username: str) -> None:
+    """Record a logout cutoff for the user."""
+    _auth_table[username] = datetime.now(UTC)
+
+
+def clear_logout(username: str) -> None:
+    """Drop the logout cutoff after a successful login."""
+    _auth_table.pop(username, None)
+
+
+def _is_revoked(username: str, payload: dict) -> bool:
+    """Check whether the token was issued at or before the user's last logout."""
+    cutoff = _auth_table.get(username)
+
+    if cutoff is None:
+        return False
+
+    issued_at = payload.get("iat")
+    return issued_at is None or issued_at <= cutoff.timestamp()
 
 
 def authenticate_user(session: SessionDep, username: str, password: str) -> User | None:
@@ -50,24 +81,68 @@ def authenticate_user(session: SessionDep, username: str, password: str) -> User
 def create_access_token(
     data: dict,
     expires_delta: timedelta = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    issued_at: datetime | None = None,
+    expires_at: datetime | None = None,
 ) -> str:
     """Create a JWT access token."""
     to_encode = data.copy()
+    now = datetime.now(UTC)
 
-    if expires_delta:
-        expire = datetime.now(UTC) + expires_delta
+    if expires_at is not None:
+        expire = expires_at
+    elif expires_delta:
+        expire = now + expires_delta
     else:
-        expire = datetime.now(UTC) + timedelta(minutes=15)
+        expire = now + timedelta(minutes=15)
 
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "iat": issued_at or now})
     encoded_jwt = jwt.encode(to_encode, AUTH_SECRET_KEY, algorithm=ALGORITHM)
 
     return encoded_jwt
 
 
+def _renew_access_token(response: Response, payload: dict, username: str) -> None:
+    """Set a fresh cookie when the token is near expiry and within the session cap."""
+    issued_at = payload.get("iat")
+    expires_at = payload.get("exp")
+
+    if issued_at is None or expires_at is None:
+        return
+
+    now = datetime.now(UTC)
+    issued_at_dt = datetime.fromtimestamp(issued_at, tz=UTC)
+    deadline = issued_at_dt + ACCESS_TOKEN_MAX_LIFETIME
+
+    if now >= deadline:
+        return
+
+    if expires_at - now.timestamp() >= ACCESS_TOKEN_RENEW_THRESHOLD.total_seconds():
+        return
+
+    renewed_expiry = min(now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES), deadline)
+    max_age = math.ceil((renewed_expiry - now).total_seconds())
+
+    if max_age <= 0:
+        return
+
+    token = create_access_token(
+        data={"sub": username},
+        issued_at=issued_at_dt,
+        expires_at=renewed_expiry,
+    )
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=max_age,
+    )
+
+
 def get_current_user(
     session: SessionDep,
     request: Request,
+    response: Response,
 ) -> User | None:
     """Get the current user from a JWT token."""
     unauthorized_exception = HTTPException(
@@ -102,11 +177,18 @@ def get_current_user(
             logger.warning("Access token missing 'sub' claim")
             raise unauthorized_exception
 
+        if _is_revoked(username, payload):
+            logger.warning(f"Access token revoked for username: {username}")
+            raise unauthorized_exception
+
         user = get_user_by_username(session=session, username=username)
 
         if user is None:
             logger.warning(f"User not found for username: {username}")
             raise unauthorized_exception
+
+        if access_token is not None:
+            _renew_access_token(response=response, payload=payload, username=username)
         return user
     except jwt.InvalidTokenError:
         raise unauthorized_exception

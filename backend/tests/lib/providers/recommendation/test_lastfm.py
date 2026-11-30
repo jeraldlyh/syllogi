@@ -3,6 +3,9 @@ import pytest
 import respx
 from fastapi import HTTPException
 
+from db.models.recommendation import RecommendationProvider
+from lib.models.provider import ProviderAuthError
+from lib.providers import validate_provider_username
 from lib.providers.recommendation.lastfm import (
     LastFMRecommendationProvider,
     _extract_year,
@@ -51,6 +54,55 @@ class TestVerifyUsername:
         provider = _make_provider()
 
         assert await provider.verify_username("alice") is True
+
+    @respx.mock
+    async def test_not_found_returns_false(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(404)
+        )
+        provider = _make_provider()
+
+        assert await provider.verify_username("missing") is False
+
+    @respx.mock
+    async def test_forbidden_raises_auth_error(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(403)
+        )
+        provider = _make_provider()
+
+        with pytest.raises(ProviderAuthError, match="Last.fm Pro"):
+            await provider.verify_username("alice")
+
+    @respx.mock
+    async def test_json_error_body_raises_auth_error(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(
+                200, json={"error": 10, "message": "Invalid API key"}
+            )
+        )
+        provider = _make_provider()
+
+        with pytest.raises(ProviderAuthError, match="invalid") as exc_info:
+            await provider.verify_username("alice")
+
+        assert "Pro" not in str(exc_info.value)
+
+
+class TestValidateProviderUsername:
+    @respx.mock
+    async def test_auth_error_becomes_bad_gateway(self):
+        respx.get("https://ws.audioscrobbler.com/2.0/").mock(
+            return_value=httpx.Response(403)
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await validate_provider_username(
+                provider=RecommendationProvider.lastfm, username="alice"
+            )
+
+        assert exc_info.value.status_code == 502
+        assert "Last.fm Pro" in exc_info.value.detail
 
 
 class TestGetTopTracks:

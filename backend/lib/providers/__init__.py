@@ -7,7 +7,7 @@ from lib.env import (
     is_jellyfin_configured,
     is_navidrome_configured,
 )
-from lib.models.provider import ProviderError
+from lib.models.provider import ProviderAuthError, ProviderError
 from lib.providers.playlist.base import MusicPlaylistProvider
 from lib.providers.playlist.jellyfin import JellyfinProvider
 from lib.providers.playlist.navidrome import NavidromeProvider
@@ -77,36 +77,36 @@ def get_recommendation_provider(
 ) -> RecommendationSourceProvider:
     """Return the recommendation source provider for the given provider type."""
 
-    if provider == RecommendationProvider.listenbrainz:
-        from lib.providers.recommendation.listenbrainz import (
-            ListenBrainzRecommendationProvider,
-        )
-
-        return ListenBrainzRecommendationProvider()
-    return LastFMRecommendationProvider()
+    if provider == RecommendationProvider.lastfm:
+        return LastFMRecommendationProvider()
+    return ListenBrainzRecommendationProvider()
 
 
-async def validate_recommendation_provider_username(
-    lastfm: str, listenbrainz: str
+async def validate_provider_username(
+    *, provider: RecommendationProvider, username: str
 ) -> None:
-    """Validate that the provided usernames is valid."""
+    """Validate a recommendation provider username, exercising the API key."""
 
-    if lastfm:
-        is_valid = await LastFMRecommendationProvider().verify_username(username=lastfm)
+    if not username:
+        return
 
-        if not is_valid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid Last.fm username: {lastfm}",
-            )
+    labels = {
+        RecommendationProvider.lastfm: "Last.fm",
+        RecommendationProvider.listenbrainz: "ListenBrainz",
+    }
 
-    if listenbrainz:
-        is_valid = await ListenBrainzRecommendationProvider().verify_username(
-            username=listenbrainz
+    try:
+        is_valid = await get_recommendation_provider(provider).verify_username(
+            username=username
         )
+    except ProviderAuthError as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(e),
+        ) from e
 
-        if not is_valid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid ListenBrainz username: {listenbrainz}",
-            )
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {labels[provider]} username: {username}",
+        )

@@ -11,6 +11,7 @@ from db.session import SessionDep
 from lib.download import download_single_track
 from lib.env import is_lastfm_configured
 from lib.models.common import ExternalTrack
+from lib.models.provider import ProviderAuthError
 from lib.providers import get_provider
 from lib.providers.metadata.deezer import DeezerMetadataProvider
 from lib.providers.metadata.lastfm import LastFMMetadataProvider
@@ -65,9 +66,15 @@ async def _get_trending_tracks(
     provider = get_provider()
 
     if is_lastfm_configured():
-        tracks = await LastFMMetadataProvider().get_chart_top_tracks(limit=limit)
-
-        await asyncio.gather(*[track.ensure_metadata() for track in tracks])
+        try:
+            tracks = await LastFMMetadataProvider().get_chart_top_tracks(limit=limit)
+        except ProviderAuthError:
+            logger.warning(
+                "Last.fm rejected the API key; falling back to Deezer for charts"
+            )
+            tracks = await DeezerMetadataProvider().get_chart_top_tracks(limit=limit)
+        else:
+            await asyncio.gather(*[track.ensure_metadata() for track in tracks])
     else:
         tracks = await DeezerMetadataProvider().get_chart_top_tracks(limit=limit)
 

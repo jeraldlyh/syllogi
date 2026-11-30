@@ -27,9 +27,12 @@ Full documentation lives at **[docs.syllogi.dev](https://docs.syllogi.dev)**:
 
 - **[Playlist Sync](https://docs.syllogi.dev/docs/features/playlist-sync)** - mirrors public Spotify and YouTube playlists into your music server on a cron schedule, with a per-run breakdown of what was added, removed, missing or downloaded.
 - **[Downloads](https://docs.syllogi.dev/docs/features/downloads)** - fetches tracks missing from your library via [slskd] or [yt-dlp] and triggers a library rescan.
-- **[Recommendations](https://docs.syllogi.dev/docs/features/recommendations)** - builds a daily playlist from your [Last.fm] scrobbles using one of four seeding strategies.
+- **[Recommendations](https://docs.syllogi.dev/docs/features/recommendations)** - builds a daily playlist from your listening history — ListenBrainz by default, or Last.fm if selected — using one of four seeding strategies.
 - **[Charts](https://docs.syllogi.dev/docs/features/charts)** - browses globally trending tracks and queues any of them for download.
 - **[Library](https://docs.syllogi.dev/docs/features/library)** - browses and retags the audio files in your download directory from the dashboard.
+
+> [!NOTE]
+> From 1 December 2026, Last.fm requires a Pro subscription to hold an API key. Recommendations default to ListenBrainz, which needs no Pro; Last.fm remains available.
 
 ## Quick Start
 
