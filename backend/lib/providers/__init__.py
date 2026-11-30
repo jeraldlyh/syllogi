@@ -82,35 +82,31 @@ def get_recommendation_provider(
     return ListenBrainzRecommendationProvider()
 
 
-async def validate_recommendation_provider_username(
-    lastfm: str, listenbrainz: str
+async def validate_provider_username(
+    *, provider: RecommendationProvider, username: str
 ) -> None:
-    """Validate that the provided usernames is valid."""
+    """Validate a recommendation provider username, exercising the API key."""
 
-    if lastfm:
-        try:
-            is_valid = await LastFMRecommendationProvider().verify_username(
-                username=lastfm
-            )
-        except ProviderAuthError as e:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(e),
-            ) from e
+    if not username:
+        return
 
-        if not is_valid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid Last.fm username: {lastfm}",
-            )
+    labels = {
+        RecommendationProvider.lastfm: "Last.fm",
+        RecommendationProvider.listenbrainz: "ListenBrainz",
+    }
 
-    if listenbrainz:
-        is_valid = await ListenBrainzRecommendationProvider().verify_username(
-            username=listenbrainz
+    try:
+        is_valid = await get_recommendation_provider(provider).verify_username(
+            username=username
         )
+    except ProviderAuthError as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(e),
+        ) from e
 
-        if not is_valid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid ListenBrainz username: {listenbrainz}",
-            )
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {labels[provider]} username: {username}",
+        )

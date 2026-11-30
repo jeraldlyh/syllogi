@@ -3,8 +3,9 @@ import pytest
 import respx
 from fastapi import HTTPException
 
+from db.models.recommendation import RecommendationProvider
 from lib.models.provider import ProviderAuthError
-from lib.providers import validate_recommendation_provider_username
+from lib.providers import validate_provider_username
 from lib.providers.recommendation.lastfm import (
     LastFMRecommendationProvider,
     _extract_year,
@@ -88,7 +89,7 @@ class TestVerifyUsername:
         assert "Pro" not in str(exc_info.value)
 
 
-class TestValidateRecommendationProviderUsername:
+class TestValidateProviderUsername:
     @respx.mock
     async def test_auth_error_becomes_bad_gateway(self):
         respx.get("https://ws.audioscrobbler.com/2.0/").mock(
@@ -96,8 +97,8 @@ class TestValidateRecommendationProviderUsername:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await validate_recommendation_provider_username(
-                lastfm="alice", listenbrainz=""
+            await validate_provider_username(
+                provider=RecommendationProvider.lastfm, username="alice"
             )
 
         assert exc_info.value.status_code == 502

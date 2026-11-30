@@ -1,8 +1,13 @@
+from unittest.mock import AsyncMock, MagicMock
+
 import httpx
 import pytest
 import respx
 from fastapi import HTTPException
 
+from db.models.recommendation import RecommendationProvider
+from lib import providers
+from lib.models.provider import ProviderAuthError
 from lib.providers.recommendation.listenbrainz import (
     ListenBrainzRecommendationProvider,
 )
@@ -35,6 +40,27 @@ class TestVerifyUsername:
         provider = _make_provider()
 
         assert await provider.verify_username(username) is False
+
+
+class TestValidateProviderUsername:
+    async def test_auth_error_becomes_bad_gateway(self, monkeypatch):
+        recommendation_provider = MagicMock()
+        recommendation_provider.verify_username = AsyncMock(
+            side_effect=ProviderAuthError("ListenBrainz API key rejected")
+        )
+        monkeypatch.setattr(
+            providers,
+            "ListenBrainzRecommendationProvider",
+            lambda: recommendation_provider,
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await providers.validate_provider_username(
+                provider=RecommendationProvider.listenbrainz, username="alice"
+            )
+
+        assert exc_info.value.status_code == 502
+        assert "rejected" in exc_info.value.detail
 
 
 class TestGetRecentTracks:

@@ -23,7 +23,7 @@ from lib.crypto import decrypt
 from lib.providers import (
     get_provider,
     get_provider_enum,
-    validate_recommendation_provider_username,
+    validate_provider_username,
 )
 from lib.recommendation import (
     generate_recommendations,
@@ -59,6 +59,24 @@ class CreateOrUpdateRecommendationRequest(BaseModel):
         else:
             self.blend_users = None
         return self
+
+
+async def _validate_owner_provider_username(
+    *, session: SessionDep, username: str, provider: RecommendationProvider
+) -> None:
+    music_server_user = get_music_server_user_by_username(
+        session=session, username=username, provider=get_provider_enum()
+    )
+
+    if not music_server_user:
+        return
+
+    provider_username = (
+        music_server_user.lastfm_username
+        if provider == RecommendationProvider.lastfm
+        else music_server_user.listenbrainz_username
+    )
+    await validate_provider_username(provider=provider, username=provider_username)
 
 
 @router.get(
@@ -117,12 +135,13 @@ async def _create_recommendation(
 ) -> dict[str, str]:
     if item.blend_users:
         for blend_user in item.blend_users:
-            is_lastfm = item.provider == RecommendationProvider.lastfm
-
-            await validate_recommendation_provider_username(
-                lastfm=blend_user if is_lastfm else "",
-                listenbrainz="" if is_lastfm else blend_user,
+            await validate_provider_username(
+                provider=item.provider, username=blend_user
             )
+
+    await _validate_owner_provider_username(
+        session=session, username=item.username, provider=item.provider
+    )
 
     recommendation = Recommendation(
         username=item.username,
@@ -204,6 +223,10 @@ async def _update_recommendation(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unable to find music server user: {id}",
         )
+
+    await _validate_owner_provider_username(
+        session=session, username=item.username, provider=item.provider
+    )
 
     recommendation.username = item.username
     recommendation.strategy = item.strategy

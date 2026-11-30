@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from db.models.music_server_user import MusicServerProvider, MusicServerUser
+from db.models.recommendation import RecommendationProvider
 from db.music_server_user import (
     create_music_server_user,
     delete_music_server_user,
@@ -18,7 +19,7 @@ from lib.crypto import encrypt
 from lib.providers import (
     get_provider,
     get_provider_enum,
-    validate_recommendation_provider_username,
+    validate_provider_username,
 )
 
 logger = logging.getLogger(__name__)
@@ -177,8 +178,12 @@ async def _create_music_server_user(
                 detail=f"Unable to verify credentials for user: {item.username}",
             )
 
-    await validate_recommendation_provider_username(
-        lastfm=item.lastfm_username, listenbrainz=item.listenbrainz_username
+    await validate_provider_username(
+        provider=RecommendationProvider.lastfm, username=item.lastfm_username
+    )
+    await validate_provider_username(
+        provider=RecommendationProvider.listenbrainz,
+        username=item.listenbrainz_username,
     )
 
     user = MusicServerUser(
@@ -279,8 +284,12 @@ async def _update_music_server_user(
             )
         user.password = encrypt(item.password)
 
-    await validate_recommendation_provider_username(
-        lastfm=item.lastfm_username, listenbrainz=item.listenbrainz_username
+    await validate_provider_username(
+        provider=RecommendationProvider.lastfm, username=item.lastfm_username
+    )
+    await validate_provider_username(
+        provider=RecommendationProvider.listenbrainz,
+        username=item.listenbrainz_username,
     )
 
     user.username = item.username
