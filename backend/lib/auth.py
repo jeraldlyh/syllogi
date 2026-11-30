@@ -1,4 +1,5 @@
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -54,12 +55,15 @@ def create_access_token(
     data: dict,
     expires_delta: timedelta = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     issued_at: datetime | None = None,
+    expires_at: datetime | None = None,
 ) -> str:
     """Create a JWT access token."""
     to_encode = data.copy()
     now = datetime.now(UTC)
 
-    if expires_delta:
+    if expires_at is not None:
+        expire = expires_at
+    elif expires_delta:
         expire = now + expires_delta
     else:
         expire = now + timedelta(minutes=15)
@@ -78,24 +82,33 @@ def _renew_access_token(response: Response, payload: dict, username: str) -> Non
     if issued_at is None or expires_at is None:
         return
 
-    now = datetime.now(UTC).timestamp()
+    now = datetime.now(UTC)
+    issued_at_dt = datetime.fromtimestamp(issued_at, tz=UTC)
+    deadline = issued_at_dt + ACCESS_TOKEN_MAX_LIFETIME
 
-    if now - issued_at > ACCESS_TOKEN_MAX_LIFETIME.total_seconds():
+    if now >= deadline:
         return
 
-    if expires_at - now >= ACCESS_TOKEN_RENEW_THRESHOLD.total_seconds():
+    if expires_at - now.timestamp() >= ACCESS_TOKEN_RENEW_THRESHOLD.total_seconds():
+        return
+
+    renewed_expiry = min(now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES), deadline)
+    max_age = math.ceil((renewed_expiry - now).total_seconds())
+
+    if max_age <= 0:
         return
 
     token = create_access_token(
         data={"sub": username},
-        issued_at=datetime.fromtimestamp(issued_at, tz=UTC),
+        issued_at=issued_at_dt,
+        expires_at=renewed_expiry,
     )
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
         samesite="lax",
-        max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
+        max_age=max_age,
     )
 
 

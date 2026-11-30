@@ -144,6 +144,70 @@ class TestGetCurrentUserRenewal:
         assert new_payload["exp"] > old_payload["exp"]
         assert cookie["access_token"]["max-age"] == str(ACCESS_TOKEN_COOKIE_MAX_AGE)
 
+    def test_renewal_clamps_expiry_to_absolute_cap(self, session, user):
+        issued_at = (
+            datetime.now(UTC) - ACCESS_TOKEN_MAX_LIFETIME + timedelta(minutes=5)
+        ).replace(microsecond=0)
+        deadline = int((issued_at + ACCESS_TOKEN_MAX_LIFETIME).timestamp())
+        token = create_access_token(
+            {"sub": user.username},
+            expires_delta=timedelta(minutes=2),
+            issued_at=issued_at,
+        )
+        response = Response()
+        before = int(datetime.now(UTC).timestamp())
+
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        new_payload = jwt.decode(
+            _renewed_token(response), AUTH_SECRET_KEY, algorithms=[ALGORITHM]
+        )
+        cookie = SimpleCookie()
+        cookie.load(response.headers["set-cookie"])
+        max_age = int(cookie["access_token"]["max-age"])
+
+        assert new_payload["exp"] == deadline
+        assert abs(max_age - (deadline - before)) <= 2
+
+    def test_renewal_before_cap_keeps_full_lifetime(self, session, user):
+        token = create_access_token(
+            {"sub": user.username},
+            expires_delta=timedelta(minutes=5),
+            issued_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        response = Response()
+        before = int(datetime.now(UTC).timestamp())
+
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        new_payload = jwt.decode(
+            _renewed_token(response), AUTH_SECRET_KEY, algorithms=[ALGORITHM]
+        )
+        cookie = SimpleCookie()
+        cookie.load(response.headers["set-cookie"])
+
+        assert abs(new_payload["exp"] - (before + ACCESS_TOKEN_COOKIE_MAX_AGE)) <= 1
+        assert cookie["access_token"]["max-age"] == str(ACCESS_TOKEN_COOKIE_MAX_AGE)
+
+    def test_does_not_renew_at_absolute_cap(self, session, user):
+        token = create_access_token(
+            {"sub": user.username},
+            expires_delta=timedelta(minutes=5),
+            issued_at=datetime.now(UTC).replace(microsecond=0)
+            - ACCESS_TOKEN_MAX_LIFETIME,
+        )
+        response = Response()
+
+        get_current_user(
+            session=session, request=_cookie_request(token), response=response
+        )
+
+        assert "set-cookie" not in response.headers
+
     def test_does_not_renew_token_far_from_expiry(self, session, user):
         token = create_access_token({"sub": user.username})
         response = Response()
