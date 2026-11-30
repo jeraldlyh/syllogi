@@ -152,6 +152,28 @@ class TestCreateRecommendationUsernameValidation:
         verify_username.assert_awaited_once_with(username="alice_lb")
         recommendation_routes.create_recommendation.assert_called_once()
 
+    async def test_blend_skips_owner_username_validation(self, monkeypatch):
+        _patch_create_collaborators(monkeypatch, _make_music_server_user())
+        verify_username = AsyncMock(return_value=True)
+        _patch_lastfm(monkeypatch, verify_username)
+        validate_owner = AsyncMock()
+        monkeypatch.setattr(
+            recommendation_routes, "_validate_owner_provider_username", validate_owner
+        )
+
+        await recommendation_routes._create_recommendation(
+            item=_make_request(
+                strategy=RecommendationStrategy.blend,
+                blend_users=["alice", "bob"],
+            ),
+            session=MagicMock(),
+        )
+
+        validate_owner.assert_not_awaited()
+        assert verify_username.await_count == 2
+        recommendation_routes.create_recommendation.assert_called_once()
+        recommendation_routes.create_job.assert_called_once()
+
 
 class TestUpdateRecommendationUsernameValidation:
     async def test_key_rejection_does_not_persist(self, monkeypatch):
@@ -180,3 +202,32 @@ class TestUpdateRecommendationUsernameValidation:
         assert exc_info.value.status_code == 502
         recommendation_routes.update_recommendation.assert_not_called()
         recommendation_routes.update_job.assert_not_called()
+
+    async def test_blend_skips_owner_username_validation(self, monkeypatch):
+        recommendation = Recommendation(
+            username="alice",
+            provider=RecommendationProvider.lastfm,
+            strategy=RecommendationStrategy.top_tracks,
+            cron_expression="0 0 * * *",
+            playlist_name="Recs",
+        )
+        _patch_update_collaborators(
+            monkeypatch, recommendation, _make_music_server_user()
+        )
+        validate_owner = AsyncMock()
+        monkeypatch.setattr(
+            recommendation_routes, "_validate_owner_provider_username", validate_owner
+        )
+
+        await recommendation_routes._update_recommendation(
+            recommendation_id=str(recommendation.id),
+            item=_make_request(
+                strategy=RecommendationStrategy.blend,
+                blend_users=["alice", "bob"],
+            ),
+            session=MagicMock(),
+        )
+
+        validate_owner.assert_not_awaited()
+        recommendation_routes.update_recommendation.assert_called_once()
+        recommendation_routes.update_job.assert_called_once()

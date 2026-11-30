@@ -139,9 +139,10 @@ async def _create_recommendation(
                 provider=item.provider, username=blend_user
             )
 
-    await _validate_owner_provider_username(
-        session=session, username=item.username, provider=item.provider
-    )
+    if item.strategy != RecommendationStrategy.blend:
+        await _validate_owner_provider_username(
+            session=session, username=item.username, provider=item.provider
+        )
 
     recommendation = Recommendation(
         username=item.username,
@@ -224,9 +225,10 @@ async def _update_recommendation(
             detail=f"Unable to find music server user: {id}",
         )
 
-    await _validate_owner_provider_username(
-        session=session, username=item.username, provider=item.provider
-    )
+    if item.strategy != RecommendationStrategy.blend:
+        await _validate_owner_provider_username(
+            session=session, username=item.username, provider=item.provider
+        )
 
     recommendation.username = item.username
     recommendation.strategy = item.strategy
