@@ -52,6 +52,7 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { useSWRConfig } from "swr";
 import useSWRMutation from "swr/mutation";
+import { RecommendationProviderBadge } from "./recommendation-provider-badge";
 import { RecommendationStrategyBadge } from "./recommendation-strategy-badge";
 import {
   RecommendationProvider,
@@ -333,6 +334,7 @@ export const Recommendations = () => {
             <TableRow className="hover:bg-transparent text-xs text-muted-foreground">
               <TableHead className="text-nowrap">User</TableHead>
               <TableHead className="hidden sm:table-cell">Playlist</TableHead>
+              <TableHead className="hidden sm:table-cell">Provider</TableHead>
               <TableHead>Strategy</TableHead>
               <TableHead className="hidden md:table-cell">Requested</TableHead>
               <TableHead className="hidden md:table-cell">Schedule</TableHead>
@@ -347,6 +349,11 @@ export const Recommendations = () => {
                 </TableCell>
                 <TableCell className="hidden sm:table-cell">
                   <Text muted value={recommendation.playlist_name} />
+                </TableCell>
+                <TableCell className="hidden sm:table-cell">
+                  <RecommendationProviderBadge
+                    provider={recommendation.provider}
+                  />
                 </TableCell>
                 <TableCell>
                   <RecommendationStrategyBadge
