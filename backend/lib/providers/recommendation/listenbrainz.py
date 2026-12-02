@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 
 class ListenBrainzRecommendationProvider(RecommendationSourceProvider):
+    RETRY_ATTEMPTS = 3
+
     """Recommendation source backed by the ListenBrainz API."""
 
     async def _listenbrainz(
@@ -38,22 +40,32 @@ class ListenBrainzRecommendationProvider(RecommendationSourceProvider):
         request_url = f"{api_url.rstrip('/')}{path}"
 
         async with httpx.AsyncClient() as client:
-            response = await client.request(
-                method=method.upper(),
-                url=request_url,
-                headers=headers,
-                params=params,
-                json=json,
-                timeout=timeout,
-            )
+            for attempt in range(self.RETRY_ATTEMPTS):
+                try:
+                    response = await client.request(
+                        method=method.upper(),
+                        url=request_url,
+                        headers=headers,
+                        params=params,
+                        json=json,
+                        timeout=timeout,
+                    )
+                except httpx.TimeoutException:
+                    if attempt == self.RETRY_ATTEMPTS - 1:
+                        logger.warning(f"ListenBrainz timed out, giving up: {path}")
+                        return None
+                    logger.warning(
+                        f"[{attempt + 1}/{self.RETRY_ATTEMPTS}] ListenBrainz timed out, retrying: {path}"
+                    )
+                    continue
 
-        if response.status_code == 404:
-            return None
-        response.raise_for_status()
+                if response.status_code == 404:
+                    return None
+                response.raise_for_status()
 
-        if response.status_code == 204 or not response.content:
-            return None
-        return response.json()
+                if response.status_code == 204 or not response.content:
+                    return None
+                return response.json()
 
     async def verify_username(self, username: str) -> bool:
         """Verify that a ListenBrainz username exists."""
