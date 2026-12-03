@@ -20,6 +20,7 @@ from db.models.recommendation import (  # noqa: F401
 )
 from db.models.sync import Sync, SyncSession, SyncSessionTrack  # noqa: F401
 from db.models.user import User  # noqa: F401
+from db.models.user_session import UserSession  # noqa: F401
 from db.session import get_connection_string
 
 config = context.config

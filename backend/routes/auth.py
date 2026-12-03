@@ -1,6 +1,5 @@
 from typing import Annotated
 
-import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
@@ -8,16 +7,16 @@ from pydantic import BaseModel
 from db.models.user import User
 from db.session import SessionDep
 from db.user import count_users, create_user, get_user_by_username
+from db.user_session import (
+    create_user_session,
+    delete_expired_user_sessions,
+    delete_user_session_by_token,
+)
 from lib.auth import (
     ACCESS_TOKEN_COOKIE_MAX_AGE,
-    ALGORITHM,
-    AUTH_SECRET_KEY,
     _get_password_hash,
     authenticate_user,
-    clear_logout,
-    create_access_token,
     get_current_user,
-    record_logout,
 )
 
 router = APIRouter()
@@ -68,7 +67,7 @@ async def read_me(user: Annotated[User, Depends(get_current_user)]) -> User:
                     "example": {
                         "success": True,
                         "data": {
-                            "access_token": "<jwt_token>",
+                            "access_token": "<session_token>",
                             "token_type": "bearer",
                         },
                     }
@@ -107,8 +106,7 @@ async def login(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    access_token = create_access_token(data={"sub": user.username})
-    clear_logout(user.username)
+    access_token = create_user_session(session=session, user_id=user.id)
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -132,7 +130,7 @@ async def login(
                     "example": {
                         "success": True,
                         "data": {
-                            "access_token": "<jwt_token>",
+                            "access_token": "<session_token>",
                             "token_type": "bearer",
                         },
                     }
@@ -175,8 +173,7 @@ async def register(response: Response, session: SessionDep, item: RegisterUserRe
     )
 
     create_user(session=session, user=new_user)
-    access_token = create_access_token(data={"sub": new_user.username})
-    clear_logout(new_user.username)
+    access_token = create_user_session(session=session, user_id=new_user.id)
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -202,7 +199,7 @@ async def register(response: Response, session: SessionDep, item: RegisterUserRe
         }
     },
 )
-def logout(request: Request, response: Response):
+def logout(request: Request, response: Response, session: SessionDep):
     access_token = request.cookies.get("access_token")
 
     if access_token is None:
@@ -211,14 +208,8 @@ def logout(request: Request, response: Response):
             detail="Not authenticated",
         )
 
-    try:
-        payload = jwt.decode(access_token, AUTH_SECRET_KEY, algorithms=[ALGORITHM])
-        username = payload.get("sub")
-
-        if username is not None:
-            record_logout(username)
-    except jwt.InvalidTokenError:
-        pass  # Nothing to revoke, but the cookie must still be cleared.
+    delete_user_session_by_token(session=session, token=access_token)
+    delete_expired_user_sessions(session=session)
 
     response.delete_cookie(key="access_token")
     return "Logged out successfully"

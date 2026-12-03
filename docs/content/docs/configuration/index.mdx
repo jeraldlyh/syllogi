@@ -14,7 +14,7 @@ All configuration is supplied through environment variables on the `syllogi` con
 | `DATABASE_PASSWORD` | PostgreSQL password.                                                                          |
 | `DATABASE_NAME`     | PostgreSQL database name.                                                                     |
 | `NEXT_PUBLIC_URL`   | Public URL of the syllogi web UI, e.g. `http://localhost:8000`. Used for OAuth redirect URIs. |
-| `AUTH_SECRET_KEY`   | Secret used to secure sign-in sessions. Set to a long random string in production.                 |
+| `AUTH_SECRET_KEY`   | Encryption key for stored music-server account passwords. Set to a long random string in production; changing it does not log users out, but existing music-server passwords become undecryptable and must be re-entered. |
 
 ## Music server
 

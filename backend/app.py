@@ -280,6 +280,8 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def startup_event():
+        get_environment_variable("AUTH_SECRET_KEY", ignore_error=False)
+
         scheduler.start()
 
         provider = get_provider()
