@@ -9,12 +9,11 @@
     "types:check": "next typegen && tsc --noEmit"
   },
   "dependencies": {
-    "cn": "^0.2.6",
-    "fumadocs-core": "16.17.8",
-    "fumadocs-mdx": "15.4.10",
-    "fumadocs-ui": "npm:@fumadocs/base-ui@16.17.8",
+    "fumadocs-core": "16.19.9",
+    "fumadocs-mdx": "15.6.5",
+    "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.9",
     "lucide-react": "^1.83.0",
-    "next": "16.4.1",
+    "next": "16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
