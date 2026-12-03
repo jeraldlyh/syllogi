@@ -1,14 +1,13 @@
 import secrets
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 
 from db.session import SessionDep
+from db.user_session import create_user_session
 from lib.auth import (
     ACCESS_TOKEN_COOKIE_MAX_AGE,
-    clear_logout,
-    create_access_token,
     get_or_create_oauth_user,
 )
 from lib.authentik import (
@@ -20,9 +19,13 @@ from lib.env import get_environment_variable
 
 router = APIRouter()
 
+OAUTH_STATE_COOKIE_MAX_AGE = 600
 
-# NOTE: Might consider shifting to Redis if required
-_oauth_states: dict[str, str] = {}
+
+def _get_redirect_uri() -> str:
+    return (
+        f"{str(get_environment_variable('NEXT_PUBLIC_URL')).rstrip('/')}/oauth/callback"
+    )
 
 
 @router.get(
@@ -38,12 +41,9 @@ _oauth_states: dict[str, str] = {}
 def oauth_authorize():
     config = _get_authentik_config()
 
-    redirect_uri = (
-        f"{str(get_environment_variable('NEXT_PUBLIC_URL')).rstrip('/')}/oauth/callback"
-    )
+    redirect_uri = _get_redirect_uri()
 
     state = secrets.token_urlsafe(32)
-    _oauth_states[state] = redirect_uri
 
     params = {
         "response_type": "code",
@@ -54,7 +54,15 @@ def oauth_authorize():
     }
 
     url = f"{config['authorize_url']}?{urlencode(params)}"
-    return RedirectResponse(url=url, status_code=302)
+    response = RedirectResponse(url=url, status_code=302)
+    response.set_cookie(
+        key="oauth_state",
+        value=state,
+        httponly=True,
+        samesite="lax",
+        max_age=OAUTH_STATE_COOKIE_MAX_AGE,
+    )
+    return response
 
 
 @router.get(
@@ -101,18 +109,20 @@ def oauth_authorize():
     },
 )
 async def oauth_callback(
-    _: Response,
+    request: Request,
     session: SessionDep,
     code: str,
     state: str,
 ):
-    if state not in _oauth_states:
+    oauth_state = request.cookies.get("oauth_state")
+
+    if oauth_state is None or not secrets.compare_digest(oauth_state, state):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired OAuth state parameter",
         )
-    redirect_uri = _oauth_states.pop(state)
 
+    redirect_uri = _get_redirect_uri()
     access_token = await get_authentik_token(oauth_url=redirect_uri, oauth_code=code)
 
     if not access_token:
@@ -140,8 +150,7 @@ async def oauth_callback(
     user = get_or_create_oauth_user(
         session=session, oauth_id=oauth_id, username=username
     )
-    access_token = create_access_token(data={"sub": user.username})
-    clear_logout(user.username)
+    access_token = create_user_session(session=session, user_id=user.id)
 
     redirect_response = RedirectResponse(
         url=str(get_environment_variable("NEXT_PUBLIC_URL")), status_code=302
@@ -153,4 +162,5 @@ async def oauth_callback(
         samesite="lax",
         max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
     )
+    redirect_response.delete_cookie(key="oauth_state")
     return redirect_response
