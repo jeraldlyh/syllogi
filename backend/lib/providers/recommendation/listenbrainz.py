@@ -53,7 +53,7 @@ class ListenBrainzRecommendationProvider(RecommendationSourceProvider):
                 except httpx.TimeoutException:
                     if attempt == self.RETRY_ATTEMPTS - 1:
                         logger.warning(f"ListenBrainz timed out, giving up: {path}")
-                        return None
+                        raise
                     logger.warning(
                         f"[{attempt + 1}/{self.RETRY_ATTEMPTS}] ListenBrainz timed out, retrying: {path}"
                     )
