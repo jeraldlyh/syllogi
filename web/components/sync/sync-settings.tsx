@@ -289,14 +289,29 @@ export const SyncSettings = () => {
                 <TableCell className="hidden sm:table-cell">
                   <Text value={playlist.username} muted />
                 </TableCell>
-                <TableCell className="hidden md:table-cell">
+                <TableCell className="hidden sm:table-cell">
                   <Text
                     muted
                     noWrap
+                    className={cn({
+                      "line-through text-muted-foreground/50":
+                        !playlist.enable_sync,
+                    })}
                     value={
                       CRON_PRESETS.find(
                         (cron) => cron.value === playlist.cron_expression,
                       )?.label ?? playlist.cron_expression
+                    }
+                  />
+                  <Text
+                    disableViewport
+                    muted
+                    noWrap
+                    className="mt-0.5 text-muted-foreground/60"
+                    value={
+                      playlist.enable_download
+                        ? "Downloads on"
+                        : "Downloads off"
                     }
                   />
                 </TableCell>
