@@ -20,11 +20,52 @@ from lib.env import get_environment_variable
 router = APIRouter()
 
 OAUTH_STATE_COOKIE_MAX_AGE = 600
+OAUTH_STATE_COOKIE_MAX_STATES = 5
+OAUTH_STATE_COOKIE_DELIMITER = "."
 
 
 def _get_redirect_uri() -> str:
     return (
         f"{str(get_environment_variable('NEXT_PUBLIC_URL')).rstrip('/')}/oauth/callback"
+    )
+
+
+def _parse_oauth_states(cookie: str | None) -> list[str]:
+    if not cookie:
+        return []
+    return [
+        state
+        for state in cookie.split(OAUTH_STATE_COOKIE_DELIMITER)
+        if state
+        and state.isascii()
+        and all(character.isalnum() or character in "-_" for character in state)
+    ]
+
+
+def _serialize_oauth_states(states: list[str]) -> str:
+    return OAUTH_STATE_COOKIE_DELIMITER.join(states)
+
+
+def _match_oauth_state(states: list[str], state: str) -> str | None:
+    if not state.isascii():
+        return None
+
+    for pending in states:
+        if pending.isascii() and secrets.compare_digest(pending, state):
+            return pending
+    return None
+
+
+def _set_oauth_state_cookie(
+    response: RedirectResponse,
+    states: list[str],
+) -> None:
+    response.set_cookie(
+        key="oauth_state",
+        value=_serialize_oauth_states(states),
+        httponly=True,
+        samesite="lax",
+        max_age=OAUTH_STATE_COOKIE_MAX_AGE,
     )
 
 
@@ -38,12 +79,15 @@ def _get_redirect_uri() -> str:
         }
     },
 )
-def oauth_authorize():
+def oauth_authorize(request: Request):
     config = _get_authentik_config()
 
     redirect_uri = _get_redirect_uri()
 
     state = secrets.token_urlsafe(32)
+
+    pending_states = _parse_oauth_states(request.cookies.get("oauth_state"))
+    pending_states = [state, *pending_states][:OAUTH_STATE_COOKIE_MAX_STATES]
 
     params = {
         "response_type": "code",
@@ -55,13 +99,8 @@ def oauth_authorize():
 
     url = f"{config['authorize_url']}?{urlencode(params)}"
     response = RedirectResponse(url=url, status_code=302)
-    response.set_cookie(
-        key="oauth_state",
-        value=state,
-        httponly=True,
-        samesite="lax",
-        max_age=OAUTH_STATE_COOKIE_MAX_AGE,
-    )
+
+    _set_oauth_state_cookie(response, pending_states)
     return response
 
 
@@ -114,9 +153,10 @@ async def oauth_callback(
     code: str,
     state: str,
 ):
-    oauth_state = request.cookies.get("oauth_state")
+    pending_states = _parse_oauth_states(request.cookies.get("oauth_state"))
+    matched_state = _match_oauth_state(pending_states, state)
 
-    if oauth_state is None or not secrets.compare_digest(oauth_state, state):
+    if matched_state is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired OAuth state parameter",
@@ -152,6 +192,8 @@ async def oauth_callback(
     )
     access_token = create_user_session(session=session, user_id=user.id)
 
+    pending_states.remove(matched_state)
+
     redirect_response = RedirectResponse(
         url=str(get_environment_variable("NEXT_PUBLIC_URL")), status_code=302
     )
@@ -162,5 +204,8 @@ async def oauth_callback(
         samesite="lax",
         max_age=ACCESS_TOKEN_COOKIE_MAX_AGE,
     )
-    redirect_response.delete_cookie(key="oauth_state")
+    if pending_states:
+        _set_oauth_state_cookie(redirect_response, pending_states)
+    else:
+        redirect_response.delete_cookie(key="oauth_state")
     return redirect_response
