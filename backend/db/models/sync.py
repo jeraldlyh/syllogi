@@ -88,7 +88,7 @@ class SyncSession(TimestampMixin, SerializerMixin, SQLModel, table=True):
     duration_seconds: int = Field(default=0, nullable=False)
 
     status: SyncStatus = Field(nullable=False)
-    tracks: list["SyncSessionTrack"] = Relationship(back_populates="session")
+    tracks: list["SyncSessionTrack"] = Relationship(back_populates="session")  # noqa: UP037
 
     error_message: str | None = Field(default=None, max_length=1024, nullable=True)
 

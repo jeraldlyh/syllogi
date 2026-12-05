@@ -87,7 +87,7 @@ class RecommendationSession(TimestampMixin, SerializerMixin, SQLModel, table=Tru
     duration_seconds: int = Field(default=0, nullable=False)
 
     status: RecommendationStatus = Field(nullable=False)
-    tracks: list["RecommendationSessionTrack"] = Relationship(back_populates="session")
+    tracks: list["RecommendationSessionTrack"] = Relationship(back_populates="session")  # noqa: UP037
 
     error_message: str | None = Field(default=None, max_length=1024, nullable=True)
 

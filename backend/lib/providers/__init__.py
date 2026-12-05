@@ -59,7 +59,7 @@ def get_provider() -> MusicPlaylistProvider:
     )
 
 
-def get_provider_enum() -> "MusicServerProvider":
+def get_provider_enum() -> MusicServerProvider:
     """Return the MusicServerProvider enum value for the configured music provider."""
 
     provider = get_provider()

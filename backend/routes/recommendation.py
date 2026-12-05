@@ -1,3 +1,5 @@
+from typing import Self
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 from pydantic import BaseModel, Field, model_validator
 
@@ -45,7 +47,7 @@ class CreateOrUpdateRecommendationRequest(BaseModel):
     provider: RecommendationProvider = Field(min_length=1)
 
     @model_validator(mode="after")
-    def validate_blend_users(self) -> "CreateOrUpdateRecommendationRequest":
+    def validate_blend_users(self) -> Self:
         if self.strategy == RecommendationStrategy.blend:
             self.is_public = True
 
