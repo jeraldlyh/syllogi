@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock, call
 
+import httpx
 import pytest
 
 from db.models.recommendation import RecommendationStrategy
@@ -70,6 +71,14 @@ def _make_matching_provider_track(track: RecommendationTrack) -> ProviderTrack:
         artists=[track.artist_name],
         duration_ticks=track.duration * 10_000_000,
         year=track.year,
+    )
+
+
+def _make_http_status_error(status_code: int) -> httpx.HTTPStatusError:
+    return httpx.HTTPStatusError(
+        "boom",
+        request=httpx.Request("GET", "http://x"),
+        response=httpx.Response(status_code),
     )
 
 
@@ -612,3 +621,101 @@ class TestFamiliarTracks:
 
         assert found == [similar_track]
         assert missing == []
+
+
+class TestRecommendationProviderHTTPErrors:
+    async def test_similar_tracks_http_error_skips_seed_track(self):
+        failing_seed = _make_recommendation_track(track_name="Failing Seed")
+        working_seed = _make_recommendation_track(track_name="Working Seed")
+        similar_track = _make_recommendation_track(track_name="Similar Track")
+
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_top_tracks.return_value = [
+            failing_seed,
+            working_seed,
+        ]
+        recommendation_provider.get_similar_tracks.side_effect = [
+            _make_http_status_error(500),
+            [similar_track],
+        ]
+        music_provider = _make_music_provider_with_tracks([similar_track])
+
+        found, missing, _ = await get_recommendations(
+            recommendation_provider=recommendation_provider,
+            music_provider=music_provider,
+            strategy=RecommendationStrategy.top_tracks,
+            num_recommendations=1,
+            username="user",
+            blend_users=None,
+        )
+
+        assert found == [similar_track]
+        assert missing == []
+
+    async def test_recent_tracks_http_error_skips_blend_user(self):
+        bob_tracks = [
+            _make_recommendation_track(track_name=f"Bob Track {index}")
+            for index in range(2)
+        ]
+
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_recent_tracks = AsyncMock(
+            side_effect=[
+                httpx.ConnectError("boom"),
+                bob_tracks,
+            ]
+        )
+        music_provider = _make_music_provider_with_tracks(bob_tracks)
+
+        found, missing, _ = await get_recommendations(
+            recommendation_provider=recommendation_provider,
+            music_provider=music_provider,
+            strategy=RecommendationStrategy.blend,
+            num_recommendations=4,
+            username="user",
+            blend_users=[("alice", "alice-prov"), ("bob", "bob-prov")],
+        )
+
+        assert recommendation_provider.get_recent_tracks.await_args_list == [
+            call(username="alice-prov", limit=4),
+            call(username="bob-prov", limit=4),
+        ]
+        assert set(found) == set(bob_tracks)
+        assert missing == []
+
+    async def test_top_tracks_5xx_returns_empty(self):
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_top_tracks.side_effect = _make_http_status_error(
+            500
+        )
+        music_provider = _make_music_provider()
+
+        found, missing, provider_tracks = await get_recommendations(
+            recommendation_provider=recommendation_provider,
+            music_provider=music_provider,
+            strategy=RecommendationStrategy.top_tracks,
+            num_recommendations=10,
+            username="user",
+            blend_users=None,
+        )
+
+        assert found == []
+        assert missing == []
+        assert provider_tracks == []
+
+    async def test_recent_tracks_401_raises(self):
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_recent_tracks.side_effect = (
+            _make_http_status_error(401)
+        )
+        music_provider = _make_music_provider()
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await get_recommendations(
+                recommendation_provider=recommendation_provider,
+                music_provider=music_provider,
+                strategy=RecommendationStrategy.top_tracks,
+                num_recommendations=10,
+                username="user",
+                blend_users=None,
+            )

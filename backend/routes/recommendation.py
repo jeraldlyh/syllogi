@@ -347,6 +347,7 @@ def _generate_recommendations(
         strategy=recommendation.strategy,
         requested_count=recommendation.requested_count,
         generated_count=0,
+        playlist_name=recommendation.playlist_name,
         blend_users=recommendation.blend_users,
         started_at=started_at,
         finished_at=started_at,
