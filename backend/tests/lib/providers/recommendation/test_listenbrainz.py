@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -18,10 +19,14 @@ def _make_provider() -> ListenBrainzRecommendationProvider:
     return ListenBrainzRecommendationProvider()
 
 
+async def _no_sleep(_delay: float) -> None:
+    """Stand-in for asyncio.sleep so retry tests do not wait on the backoff."""
+
+
 class TestVerifyUsername:
     @respx.mock
     async def test_valid_user(self):
-        username = "xdevolution"
+        username = "test_user"
         respx.get(f"https://api.listenbrainz.org/1/user/{username}/listen-count").mock(
             return_value=httpx.Response(
                 200, json=load_fixture("listenbrainz/listen-count")
@@ -66,7 +71,7 @@ class TestValidateProviderUsername:
 class TestGetRecentTracks:
     @respx.mock
     async def test_returns_tracks(self):
-        username = "xdevolution"
+        username = "test_user"
         respx.get(f"https://api.listenbrainz.org/1/user/{username}/listens").mock(
             return_value=httpx.Response(200, json=load_fixture("listenbrainz/listens"))
         )
@@ -84,7 +89,7 @@ class TestGetTopTracks:
     @respx.mock
     async def test_returns_tracks(self):
         respx.get(
-            "https://api.listenbrainz.org/1/stats/user/xdevolution/recordings"
+            "https://api.listenbrainz.org/1/stats/user/test_user/recordings"
         ).mock(
             return_value=httpx.Response(
                 200, json=load_fixture("listenbrainz/recordings")
@@ -92,7 +97,7 @@ class TestGetTopTracks:
         )
         provider = _make_provider()
         result = await provider.get_top_tracks(
-            username="xdevolution", period="7day", limit=10
+            username="test_user", period="7day", limit=10
         )
 
         assert len(result) > 0
@@ -222,3 +227,37 @@ class TestGetSimilarTracks:
 
         assert route.call_count == 2
         assert len(result) > 0
+
+
+class TestServerErrorRetry:
+    @respx.mock
+    async def test_retries_on_500(self, monkeypatch):
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        route = respx.get(
+            "https://api.listenbrainz.org/1/user/test_user/listens"
+        ).mock(
+            side_effect=[
+                httpx.Response(500),
+                httpx.Response(200, json=load_fixture("listenbrainz/listens")),
+            ]
+        )
+
+        provider = _make_provider()
+        result = await provider.get_recent_tracks(username="test_user", limit=10)
+
+        assert route.call_count == 2
+        assert len(result) > 0
+
+    @respx.mock
+    async def test_raises_after_500s(self, monkeypatch):
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        route = respx.get(
+            "https://api.listenbrainz.org/1/user/test_user/listens"
+        ).mock(return_value=httpx.Response(500))
+
+        provider = _make_provider()
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await provider.get_recent_tracks(username="test_user", limit=10)
+
+        assert route.call_count == ListenBrainzRecommendationProvider.RETRY_ATTEMPTS

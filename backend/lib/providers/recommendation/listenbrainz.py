@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any
 
@@ -61,6 +62,15 @@ class ListenBrainzRecommendationProvider(RecommendationSourceProvider):
 
                 if response.status_code == 404:
                     return None
+
+                if response.status_code >= 500 and attempt < self.RETRY_ATTEMPTS - 1:
+                    delay = 2**attempt
+                    logger.warning(
+                        f"[{attempt + 1}/{self.RETRY_ATTEMPTS}] ListenBrainz returned {response.status_code}, retrying in {delay}s: {path}"
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+
                 response.raise_for_status()
 
                 if response.status_code == 204 or not response.content:
