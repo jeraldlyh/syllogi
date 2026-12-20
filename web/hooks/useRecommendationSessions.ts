@@ -14,6 +14,7 @@ export interface RecommendationSession {
   strategy: RecommendationStrategy;
   requested_count: number;
   generated_count: number;
+  playlist_name: string;
   total_tracks: string[];
   matched_tracks: string[];
   missing_tracks: string[];
