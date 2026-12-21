@@ -125,16 +125,10 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   const hasUpgradeTags = Boolean(
     baseline.artist.trim() && baseline.title.trim(),
   );
-  const isUpgradeDisabled =
-    !slskd?.configured ||
-    !hasUpgradeTags ||
-    isDirty ||
-    isUpgrading ||
-    isUpgradeRequested;
-
   const getUpgradeDisabledReason = (): string | undefined => {
     if (isSlskdLoading && !slskd) return "Checking slskd...";
     if (!slskd?.configured) return "slskd is not configured";
+    if (!slskd.connected) return "slskd is not reachable";
     if (!hasUpgradeTags) return "Add artist and title tags first";
     if (isDirty) return "Save your changes first";
     if (isUpgradeRequested) return "Upgrade already started";
@@ -144,6 +138,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   };
 
   const upgradeDisabledReason = getUpgradeDisabledReason();
+  const isUpgradeDisabled = Boolean(upgradeDisabledReason);
 
   useEffect(() => {
     return () => {
