@@ -99,11 +99,13 @@ logger = logging.getLogger(__name__)
 class ApiResponseMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable):
         response: Response = await call_next(request)
+        content_type = response.headers.get("content-type", "").split(";")[0].strip()
 
         if (
             not request.url.path.startswith("/api")
             or request.method == "OPTIONS"
             or response.status_code > 300
+            or content_type != "application/json"
         ):
             return response
 

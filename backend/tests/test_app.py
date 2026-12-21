@@ -4,8 +4,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.responses import Response
+from fastapi.testclient import TestClient
 
-from app import wait_for_provider_ready
+from app import ApiResponseMiddleware, wait_for_provider_ready
 from lib.providers.playlist.base import MusicPlaylistProvider
 
 _JELLYFIN_URL = "http://jellyfin.example.com"
@@ -74,3 +77,32 @@ class TestWaitForProviderReady:
 
         assert provider.calls == 1
         assert sleep.call_count == 0
+
+
+class TestApiResponseMiddleware:
+    def test_wraps_json_responses(self):
+        app = FastAPI()
+        app.add_middleware(ApiResponseMiddleware)
+
+        @app.get("/api/value")
+        def value():
+            return {"value": 1}
+
+        response = TestClient(app).get("/api/value")
+
+        assert response.status_code == 200
+        assert response.json() == {"success": True, "data": {"value": 1}}
+
+    def test_leaves_binary_responses_unwrapped(self):
+        app = FastAPI()
+        app.add_middleware(ApiResponseMiddleware)
+
+        @app.get("/api/image")
+        def image():
+            return Response(content=b"\xff\xd8\xffdata", media_type="image/jpeg")
+
+        response = TestClient(app).get("/api/image")
+
+        assert response.status_code == 200
+        assert response.content == b"\xff\xd8\xffdata"
+        assert response.headers["content-type"] == "image/jpeg"
