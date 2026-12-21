@@ -704,7 +704,8 @@ def _delete_library_cover_art(
         "The original file is removed only after the lossless download succeeds. "
         "Returns an upgrade session whose status can be polled. If an upgrade for the "
         "same path is already pending or downloading, that existing session is returned "
-        "instead of starting another one."
+        "instead of starting another one. On a completed upgrade, error_message lists "
+        "playlists the track could not be restored to."
     ),
     responses={
         200: {
@@ -723,6 +724,7 @@ def _delete_library_cover_art(
                             "started_at": "2026-09-01T13:46:02+08:00",
                             "finished_at": None,
                             "error_message": None,
+                            "restored_playlists": 0,
                             "created_at": "2026-09-01T13:46:02+08:00",
                             "updated_at": "2026-09-01T13:46:02+08:00",
                         },
@@ -800,7 +802,10 @@ async def _upgrade_library_track(
 @router.get(
     path="/upgrades",
     summary="List library upgrades",
-    description="Retrieve recent lossless upgrade requests and their statuses.",
+    description=(
+        "Retrieve recent lossless upgrade requests and their statuses. On a completed "
+        "upgrade, error_message lists playlists the track could not be restored to."
+    ),
     responses={
         200: {
             "description": "Upgrade sessions retrieved successfully",
@@ -819,6 +824,7 @@ async def _upgrade_library_track(
                                 "started_at": "2026-09-01T13:46:02+08:00",
                                 "finished_at": "2026-09-01T13:47:10+08:00",
                                 "error_message": None,
+                                "restored_playlists": 0,
                                 "created_at": "2026-09-01T13:46:02+08:00",
                                 "updated_at": "2026-09-01T13:47:10+08:00",
                             }
@@ -860,6 +866,7 @@ def _get_upgrade_sessions(
                             "started_at": "2026-09-01T13:46:02+08:00",
                             "finished_at": "2026-09-01T13:47:10+08:00",
                             "error_message": None,
+                            "restored_playlists": 0,
                             "created_at": "2026-09-01T13:46:02+08:00",
                             "updated_at": "2026-09-01T13:47:10+08:00",
                         },

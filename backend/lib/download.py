@@ -16,6 +16,11 @@ from lib.env import is_slskd_configured
 from lib.library import trigger_library_sweep
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
+from lib.playlist_restore import (
+    PlaylistEntrySnapshot,
+    restore_managed_playlists,
+    snapshot_managed_playlists,
+)
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.providers.playlist.base import MusicPlaylistProvider
 from lib.slskd import download_track_slskd
@@ -35,8 +40,20 @@ from lib.youtube import download_track_youtube
 logger = logging.getLogger(__name__)
 
 
+MAX_ERROR_MESSAGE_LENGTH = 1024
+
+
 class LosslessUpgradeError(Exception):
     """Raised when a lossless upgrade cannot safely replace the original file."""
+
+
+def _format_playlist_error(failed_playlists: list[str]) -> str:
+    message = f"Could not restore to: {', '.join(failed_playlists)}"
+
+    if len(message) <= MAX_ERROR_MESSAGE_LENGTH:
+        return message
+
+    return f"{message[: MAX_ERROR_MESSAGE_LENGTH - 1]}…"
 
 
 async def download_missing_tracks(
@@ -358,6 +375,21 @@ async def upgrade_track_task(
             upgrade_session.status = UpgradeSessionStatus.downloading
             update_upgrade_session(session, upgrade_session)
 
+            old_track_id: str | None = None
+            snapshots: list[PlaylistEntrySnapshot] = []
+
+            try:
+                old_track_id, snapshots = await snapshot_managed_playlists(
+                    provider,
+                    artist_name=upgrade_session.artist_name,
+                    track_name=upgrade_session.track_name,
+                    album_name=upgrade_session.album_name,
+                    duration=duration,
+                )
+            except Exception:
+                logger.exception("Failed to snapshot managed playlists")
+                old_track_id, snapshots = None, []
+
             is_success = await upgrade_track(
                 artist_name=upgrade_session.artist_name,
                 track_name=upgrade_session.track_name,
@@ -367,7 +399,32 @@ async def upgrade_track_task(
             )
 
             if is_success:
-                await provider.rescan_library()
+                await provider.wait_for_rescan()
+
+                try:
+                    restored_count, failed_playlists = await restore_managed_playlists(
+                        provider,
+                        snapshots,
+                        old_track_id=old_track_id or "",
+                        artist_name=upgrade_session.artist_name,
+                        track_name=upgrade_session.track_name,
+                        album_name=upgrade_session.album_name,
+                        duration=duration,
+                    )
+                except Exception:
+                    logger.exception("Failed to restore managed playlists")
+                    restored_count = 0
+                    failed_playlists = list(
+                        dict.fromkeys(snapshot.playlist_name for snapshot in snapshots)
+                    )
+
+                upgrade_session.restored_playlists = restored_count
+                upgrade_session.error_message = (
+                    _format_playlist_error(failed_playlists)
+                    if failed_playlists
+                    else None
+                )
+
                 trigger_library_sweep(force=True)
                 upgrade_session.status = UpgradeSessionStatus.completed
             else:

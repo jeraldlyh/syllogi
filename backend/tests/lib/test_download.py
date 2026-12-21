@@ -11,6 +11,7 @@ from db.upgrade_session import (
 )
 from lib.download import (
     LosslessUpgradeError,
+    _format_playlist_error,
     download_missing_tracks,
     upgrade_non_lossless_tracks,
     upgrade_track,
@@ -18,6 +19,7 @@ from lib.download import (
 )
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
+from lib.playlist_restore import PlaylistEntrySnapshot
 
 
 def _make_external_track(
@@ -525,6 +527,13 @@ def _patch_upgrade_task_mocks(
     upgrade_session: UpgradeSession | None = None,
     upgrade_result: bool = True,
     upgrade_error: Exception | None = None,
+    snapshot_result: tuple[str | None, list[PlaylistEntrySnapshot]] = (
+        "old-track-id",
+        [],
+    ),
+    snapshot_error: Exception | None = None,
+    restore_result: tuple[int, list[str]] = (0, []),
+    restore_error: Exception | None = None,
 ):
     engine = create_engine("sqlite:///:memory:")
     SQLModel.metadata.create_all(engine)
@@ -539,12 +548,17 @@ def _patch_upgrade_task_mocks(
 
     provider = MagicMock()
     provider.rescan_library = AsyncMock()
+    provider.wait_for_rescan = AsyncMock()
     upgrade = AsyncMock(return_value=upgrade_result, side_effect=upgrade_error)
+    snapshot = AsyncMock(return_value=snapshot_result, side_effect=snapshot_error)
+    restore = AsyncMock(return_value=restore_result, side_effect=restore_error)
     sweep = MagicMock()
 
     patches = [
         patch("lib.download.get_isolated_session", _isolated_session),
         patch("lib.download.upgrade_track", upgrade),
+        patch("lib.download.snapshot_managed_playlists", snapshot),
+        patch("lib.download.restore_managed_playlists", restore),
         patch("lib.download.trigger_library_sweep", sweep),
     ]
 
@@ -552,11 +566,27 @@ def _patch_upgrade_task_mocks(
         patcher.start()
 
     try:
-        yield session, upgrade, provider, sweep
+        yield session, upgrade, provider, sweep, snapshot, restore
     finally:
         patch.stopall()
         session.close()
         engine.dispose()
+
+
+class TestFormatPlaylistError:
+    def test_returns_message_unchanged_when_short(self):
+        result = _format_playlist_error(["Daily Mix", "Discover Weekly"])
+
+        assert result == "Could not restore to: Daily Mix, Discover Weekly"
+
+    def test_truncates_with_ellipsis_when_over_limit(self):
+        failed_playlists = [f"Playlist {index} " + "x" * 200 for index in range(10)]
+
+        result = _format_playlist_error(failed_playlists)
+
+        assert len(result) == 1024
+        assert result.endswith("…")
+        assert result.startswith("Could not restore to: Playlist 0 ")
 
 
 class TestUpgradeTrackTask:
@@ -568,6 +598,8 @@ class TestUpgradeTrackTask:
             upgrade,
             provider,
             sweep,
+            snapshot,
+            restore,
         ):
             await upgrade_track_task(
                 provider=provider,
@@ -582,6 +614,7 @@ class TestUpgradeTrackTask:
         assert result.status == UpgradeSessionStatus.completed
         assert result.finished_at is not None
         assert result.error_message is None
+        assert result.restored_playlists == 0
         upgrade.assert_awaited_once_with(
             artist_name="Test Artist",
             track_name="Test Track",
@@ -589,7 +622,24 @@ class TestUpgradeTrackTask:
             duration=300,
             existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
         )
-        provider.rescan_library.assert_awaited_once()
+        provider.rescan_library.assert_not_awaited()
+        provider.wait_for_rescan.assert_awaited_once()
+        snapshot.assert_awaited_once_with(
+            provider,
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+        )
+        restore.assert_awaited_once_with(
+            provider,
+            [],
+            old_track_id="old-track-id",
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+        )
         sweep.assert_called_once_with(force=True)
 
     async def test_marks_failed_when_no_lossless_match(self):
@@ -597,7 +647,7 @@ class TestUpgradeTrackTask:
 
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session, upgrade_result=False
-        ) as (session, upgrade, provider, sweep):
+        ) as (session, upgrade, provider, sweep, snapshot, restore):
             await upgrade_track_task(
                 provider=provider,
                 upgrade_session_id=upgrade_session.id,
@@ -614,7 +664,10 @@ class TestUpgradeTrackTask:
             "No lossless match found on Soulseek; original file kept"
         )
         upgrade.assert_awaited_once()
+        snapshot.assert_awaited_once()
         provider.rescan_library.assert_not_awaited()
+        provider.wait_for_rescan.assert_not_awaited()
+        restore.assert_not_awaited()
         sweep.assert_not_called()
 
     async def test_marks_failed_on_exception(self):
@@ -623,7 +676,7 @@ class TestUpgradeTrackTask:
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session,
             upgrade_error=RuntimeError("boom"),
-        ) as (session, upgrade, provider, sweep):
+        ) as (session, upgrade, provider, sweep, snapshot, restore):
             await upgrade_track_task(
                 provider=provider,
                 upgrade_session_id=upgrade_session.id,
@@ -639,7 +692,10 @@ class TestUpgradeTrackTask:
         assert result.error_message is not None
         assert "boom" in result.error_message
         upgrade.assert_awaited_once()
+        snapshot.assert_awaited_once()
         provider.rescan_library.assert_not_awaited()
+        provider.wait_for_rescan.assert_not_awaited()
+        restore.assert_not_awaited()
         sweep.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -657,7 +713,7 @@ class TestUpgradeTrackTask:
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session,
             upgrade_error=LosslessUpgradeError(message),
-        ) as (session, upgrade, provider, sweep):
+        ) as (session, upgrade, provider, sweep, snapshot, restore):
             await upgrade_track_task(
                 provider=provider,
                 upgrade_session_id=upgrade_session.id,
@@ -672,5 +728,167 @@ class TestUpgradeTrackTask:
         assert result.finished_at is not None
         assert result.error_message == message
         upgrade.assert_awaited_once()
+        snapshot.assert_awaited_once()
         provider.rescan_library.assert_not_awaited()
+        provider.wait_for_rescan.assert_not_awaited()
+        restore.assert_not_awaited()
         sweep.assert_not_called()
+
+    async def test_snapshots_before_upgrade_and_restores_after_rescan(self):
+        upgrade_session = _make_upgrade_session()
+        snapshot_entry = PlaylistEntrySnapshot(
+            username="alice",
+            playlist_id="pl-1",
+            playlist_name="Daily Mix",
+            user_id="user-1",
+            index=1,
+        )
+        order: list[str] = []
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            snapshot_result=("old-track-id", [snapshot_entry]),
+            restore_result=(1, []),
+        ) as (session, upgrade, provider, sweep, snapshot, restore):
+            snapshot.side_effect = lambda *args, **kwargs: (
+                order.append("snapshot") or ("old-track-id", [snapshot_entry])
+            )
+            upgrade.side_effect = lambda *args, **kwargs: (
+                order.append("upgrade") or True
+            )
+            provider.wait_for_rescan.side_effect = lambda *args, **kwargs: order.append(
+                "wait_for_rescan"
+            )
+            restore.side_effect = lambda *args, **kwargs: (
+                order.append("restore") or (1, [])
+            )
+            sweep.side_effect = lambda *args, **kwargs: order.append("sweep")
+
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.restored_playlists == 1
+        assert result.error_message is None
+        assert order == [
+            "snapshot",
+            "upgrade",
+            "wait_for_rescan",
+            "restore",
+            "sweep",
+        ]
+        restore.assert_awaited_once_with(
+            provider,
+            [snapshot_entry],
+            old_track_id="old-track-id",
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+        )
+
+    async def test_records_playlist_failure_in_error_message_without_failing_session(
+        self,
+    ):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            restore_result=(1, ["Daily Mix", "Discover Weekly"]),
+        ) as (session, _upgrade, provider, sweep, _snapshot, _restore):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.restored_playlists == 1
+        assert result.error_message == (
+            "Could not restore to: Daily Mix, Discover Weekly"
+        )
+        sweep.assert_called_once_with(force=True)
+
+    async def test_restore_exception_does_not_fail_session(self):
+        upgrade_session = _make_upgrade_session()
+        snapshots = [
+            PlaylistEntrySnapshot(
+                username="alice",
+                playlist_id="pl-1",
+                playlist_name="Daily Mix",
+                user_id="user-1",
+                index=0,
+            ),
+            PlaylistEntrySnapshot(
+                username="alice",
+                playlist_id="pl-2",
+                playlist_name="Discover Weekly",
+                user_id="user-1",
+                index=1,
+            ),
+        ]
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            snapshot_result=("old-track-id", snapshots),
+            restore_error=RuntimeError("restore boom"),
+        ) as (session, _upgrade, provider, sweep, _snapshot, _restore):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.restored_playlists == 0
+        assert result.error_message == (
+            "Could not restore to: Daily Mix, Discover Weekly"
+        )
+        sweep.assert_called_once_with(force=True)
+
+    async def test_snapshot_exception_does_not_block_upgrade(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            snapshot_error=RuntimeError("snapshot boom"),
+        ) as (session, upgrade, provider, sweep, _snapshot, restore):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.error_message is None
+        assert result.restored_playlists == 0
+        upgrade.assert_awaited_once()
+        restore.assert_awaited_once_with(
+            provider,
+            [],
+            old_track_id="",
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+        )
+        sweep.assert_called_once_with(force=True)
