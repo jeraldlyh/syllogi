@@ -56,14 +56,14 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^10.16.0",
-    "postcss": "^8.5.34",
+    "postcss": "^8.5.35",
     "tailwindcss": "^3.4.19",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
   },
   "pnpm": {
     "overrides": {
-      "postcss": "^8.5.34",
+      "postcss": "^8.5.35",
       "js-yaml": "4.3.2",
       "nanoid": "3.3.18 ",
       "brace-expansion": "5.1.2",
