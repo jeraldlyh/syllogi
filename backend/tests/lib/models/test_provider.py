@@ -93,9 +93,10 @@ class TestProviderPlaylist:
         assert playlist.id == "p-1"
 
     def test_to_dict(self):
-        playlist = _make_provider_playlist()
+        playlist = _make_provider_playlist(owner_id="u-1")
 
         assert playlist.to_dict() == {
             "id": "p-1",
             "name": "Playlist",
+            "owner_id": "u-1",
         }

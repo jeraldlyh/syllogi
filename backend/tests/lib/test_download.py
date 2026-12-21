@@ -557,8 +557,8 @@ def _patch_upgrade_task_mocks(
     patches = [
         patch("lib.download.get_isolated_session", _isolated_session),
         patch("lib.download.upgrade_track", upgrade),
-        patch("lib.download.snapshot_managed_playlists", snapshot),
-        patch("lib.download.restore_managed_playlists", restore),
+        patch("lib.download.snapshot_playlists", snapshot),
+        patch("lib.download.restore_playlists", restore),
         patch("lib.download.trigger_library_sweep", sweep),
     ]
 
@@ -737,10 +737,9 @@ class TestUpgradeTrackTask:
     async def test_snapshots_before_upgrade_and_restores_after_rescan(self):
         upgrade_session = _make_upgrade_session()
         snapshot_entry = PlaylistEntrySnapshot(
-            username="alice",
             playlist_id="pl-1",
             playlist_name="Daily Mix",
-            user_id="user-1",
+            owner_id="user-1",
             index=1,
         )
         order: list[str] = []
@@ -824,17 +823,15 @@ class TestUpgradeTrackTask:
         upgrade_session = _make_upgrade_session()
         snapshots = [
             PlaylistEntrySnapshot(
-                username="alice",
                 playlist_id="pl-1",
                 playlist_name="Daily Mix",
-                user_id="user-1",
+                owner_id="user-1",
                 index=0,
             ),
             PlaylistEntrySnapshot(
-                username="alice",
                 playlist_id="pl-2",
                 playlist_name="Discover Weekly",
-                user_id="user-1",
+                owner_id="user-1",
                 index=1,
             ),
         ]
@@ -879,7 +876,9 @@ class TestUpgradeTrackTask:
 
         assert result is not None
         assert result.status == UpgradeSessionStatus.completed
-        assert result.error_message is None
+        assert result.error_message == (
+            "Playlist snapshot failed; playlists were not updated"
+        )
         assert result.restored_playlists == 0
         upgrade.assert_awaited_once()
         restore.assert_awaited_once_with(
@@ -892,3 +891,27 @@ class TestUpgradeTrackTask:
             duration=300,
         )
         sweep.assert_called_once_with(force=True)
+
+    async def test_snapshot_exception_does_not_override_failed_upgrade_message(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            upgrade_result=False,
+            snapshot_error=RuntimeError("snapshot boom"),
+        ) as (session, _upgrade, provider, _sweep, _snapshot, restore):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.failed
+        assert result.error_message == (
+            "No lossless match found on Soulseek; original file kept"
+        )
+        restore.assert_not_awaited()

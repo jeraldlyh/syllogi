@@ -18,8 +18,8 @@ from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
 from lib.playlist_restore import (
     PlaylistEntrySnapshot,
-    restore_managed_playlists,
-    snapshot_managed_playlists,
+    restore_playlists,
+    snapshot_playlists,
 )
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.providers.playlist.base import MusicPlaylistProvider
@@ -377,9 +377,10 @@ async def upgrade_track_task(
 
             old_track_id: str | None = None
             snapshots: list[PlaylistEntrySnapshot] = []
+            snapshot_failed = False
 
             try:
-                old_track_id, snapshots = await snapshot_managed_playlists(
+                old_track_id, snapshots = await snapshot_playlists(
                     provider,
                     artist_name=upgrade_session.artist_name,
                     track_name=upgrade_session.track_name,
@@ -387,8 +388,9 @@ async def upgrade_track_task(
                     duration=duration,
                 )
             except Exception:
-                logger.exception("Failed to snapshot managed playlists")
+                logger.exception("Failed to snapshot playlists")
                 old_track_id, snapshots = None, []
+                snapshot_failed = True
 
             is_success = await upgrade_track(
                 artist_name=upgrade_session.artist_name,
@@ -402,7 +404,7 @@ async def upgrade_track_task(
                 await provider.wait_for_rescan()
 
                 try:
-                    restored_count, failed_playlists = await restore_managed_playlists(
+                    restored_count, failed_playlists = await restore_playlists(
                         provider,
                         snapshots,
                         old_track_id=old_track_id or "",
@@ -412,18 +414,24 @@ async def upgrade_track_task(
                         duration=duration,
                     )
                 except Exception:
-                    logger.exception("Failed to restore managed playlists")
+                    logger.exception("Failed to restore playlists")
                     restored_count = 0
                     failed_playlists = list(
                         dict.fromkeys(snapshot.playlist_name for snapshot in snapshots)
                     )
 
                 upgrade_session.restored_playlists = restored_count
-                upgrade_session.error_message = (
-                    _format_playlist_error(failed_playlists)
-                    if failed_playlists
-                    else None
-                )
+
+                if snapshot_failed:
+                    upgrade_session.error_message = (
+                        "Playlist snapshot failed; playlists were not updated"
+                    )
+                elif failed_playlists:
+                    upgrade_session.error_message = _format_playlist_error(
+                        failed_playlists
+                    )
+                else:
+                    upgrade_session.error_message = None
 
                 trigger_library_sweep(force=True)
                 upgrade_session.status = UpgradeSessionStatus.completed

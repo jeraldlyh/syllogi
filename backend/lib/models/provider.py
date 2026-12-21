@@ -64,9 +64,11 @@ class ProviderPlaylist:
 
     id: str = ""
     name: str = ""
+    owner_id: str = ""
 
     def to_dict(self) -> dict[str, str | int | None]:
         return {
             "id": self.id,
             "name": self.name,
+            "owner_id": self.owner_id,
         }
