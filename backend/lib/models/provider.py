@@ -21,6 +21,15 @@ class ProviderUser:
 
 
 @dataclass
+class ProviderPlaylistEntry:
+    """An ordered playlist entry, including missing entries when exposed."""
+
+    entry_id: str
+    track_id: str
+    is_missing: bool = False
+
+
+@dataclass
 class ProviderTrack:
     """A track in a music server."""
 

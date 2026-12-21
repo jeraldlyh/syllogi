@@ -95,9 +95,7 @@ class TestSubsonic:
         )
 
         provider = _make_provider()
-        with pytest.raises(
-            ProviderAuthError, match="NAVIDROME_USERNAME"
-        ) as exc_info:
+        with pytest.raises(ProviderAuthError, match="NAVIDROME_USERNAME") as exc_info:
             await provider._subsonic_admin("search3")
 
         message = str(exc_info.value)
@@ -748,6 +746,142 @@ class TestDeleteSongsFromPlaylist:
         assert update_route.call_count == 0
 
 
+class TestGetPlaylistEntries:
+    @respx.mock
+    async def test_returns_entries_including_missing_sorted_by_position(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        route = respx.get(f"{_NAVIDROME_URL}/api/playlist/playlist-1/tracks")
+        route.mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {"id": "3", "mediaFileId": "mf-b", "missing": False},
+                    {"id": "1", "mediaFileId": "mf-a", "missing": False},
+                    {"id": "2", "mediaFileId": "mf-old", "missing": True},
+                ],
+            )
+        )
+
+        provider = _make_provider()
+        entries = await provider.get_playlist_entries(
+            playlist_id="playlist-1", user_id="user-1"
+        )
+
+        assert route.call_count == 1
+        assert [
+            (entry.entry_id, entry.track_id, entry.is_missing) for entry in entries
+        ] == [
+            ("1", "mf-a", False),
+            ("2", "mf-old", True),
+            ("3", "mf-b", False),
+        ]
+
+    @respx.mock
+    async def test_raises_on_http_error(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        respx.get(f"{_NAVIDROME_URL}/api/playlist/playlist-1/tracks").mock(
+            return_value=httpx.Response(500)
+        )
+
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="Failed to fetch playlist entries"):
+            await provider.get_playlist_entries(
+                playlist_id="playlist-1", user_id="user-1"
+            )
+
+
+class TestRemovePlaylistEntries:
+    @respx.mock
+    async def test_removes_entries(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        route = respx.delete(f"{_NAVIDROME_URL}/api/playlist/playlist-1/tracks")
+        route.mock(return_value=httpx.Response(200, json={"ids": ["2", "4"]}))
+
+        provider = _make_provider()
+        result = await provider.remove_playlist_entries(
+            playlist_id="playlist-1", entry_ids=["2", "4"]
+        )
+
+        assert result is None
+        assert route.call_count == 1
+        assert route.calls[0].request.url.params.get_list("id") == ["2", "4"]
+
+    @respx.mock
+    async def test_noop_when_no_entry_ids(self):
+        provider = _make_provider()
+
+        result = await provider.remove_playlist_entries(
+            playlist_id="playlist-1", entry_ids=[]
+        )
+
+        assert result is None
+        assert len(respx.calls) == 0
+
+    @respx.mock
+    async def test_raises_when_remove_fails(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        respx.delete(f"{_NAVIDROME_URL}/api/playlist/playlist-1/tracks").mock(
+            return_value=httpx.Response(500)
+        )
+
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="Failed to remove playlist entries"):
+            await provider.remove_playlist_entries(
+                playlist_id="playlist-1", entry_ids=["2"]
+            )
+
+
+class TestMovePlaylistEntry:
+    @respx.mock
+    async def test_moves_playlist_entry(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        route = respx.put(f"{_NAVIDROME_URL}/api/playlist/playlist-1/tracks/2")
+        route.mock(return_value=httpx.Response(200, json={"id": "2"}))
+
+        provider = _make_provider()
+        result = await provider.move_playlist_entry(
+            playlist_id="playlist-1",
+            user_id="user-1",
+            entry_id="2",
+            new_index=2,
+            username="admin",
+            password="adminpass",
+        )
+
+        assert result is None
+        assert route.call_count == 1
+        assert json.loads(route.calls[0].request.content) == {"insert_before": "3"}
+        assert route.calls[0].request.headers["X-ND-Authorization"] == "Bearer token-1"
+
+    @respx.mock
+    async def test_raises_when_move_fails(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        respx.put(f"{_NAVIDROME_URL}/api/playlist/playlist-1/tracks/2").mock(
+            return_value=httpx.Response(500)
+        )
+
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="Failed to move playlist entry"):
+            await provider.move_playlist_entry(
+                playlist_id="playlist-1",
+                user_id="user-1",
+                entry_id="2",
+                new_index=2,
+            )
+
+
 class TestSearchTrack:
     @respx.mock
     async def test_returns_matching_tracks(self):
@@ -887,7 +1021,7 @@ class TestIsScanningLibrary:
 
 class TestWaitForRescan:
     @respx.mock
-    async def test_returns_immediately_when_not_scanning(self, monkeypatch):
+    async def test_waits_grace_period_when_scan_never_starts(self, monkeypatch):
         mock_sleep = AsyncMock()
         monkeypatch.setattr(asyncio, "sleep", mock_sleep)
 
@@ -902,7 +1036,32 @@ class TestWaitForRescan:
         result = await provider.wait_for_rescan()
 
         assert result is None
-        mock_sleep.assert_not_awaited()
+        assert [call.args[0] for call in mock_sleep.await_args_list] == [15, 15]
+
+    @respx.mock
+    async def test_waits_for_scan_to_start_then_finishes(self, monkeypatch):
+        mock_sleep = AsyncMock()
+        monkeypatch.setattr(asyncio, "sleep", mock_sleep)
+
+        respx.get(f"{_NAVIDROME_URL}/rest/startScan").mock(
+            return_value=httpx.Response(200, json=_subsonic_ok())
+        )
+        not_scanning = load_fixture("navidrome/scan-status")
+        scanning = load_fixture("navidrome/scan-status")
+        scanning["subsonic-response"]["scanStatus"]["scanning"] = True
+        respx.get(f"{_NAVIDROME_URL}/rest/getScanStatus").mock(
+            side_effect=[
+                httpx.Response(200, json=not_scanning),
+                httpx.Response(200, json=scanning),
+                httpx.Response(200, json=not_scanning),
+            ]
+        )
+
+        provider = _make_provider()
+        result = await provider.wait_for_rescan()
+
+        assert result is None
+        assert [call.args[0] for call in mock_sleep.await_args_list] == [15, 15]
 
     @respx.mock
     async def test_polls_until_scan_completes(self, monkeypatch):

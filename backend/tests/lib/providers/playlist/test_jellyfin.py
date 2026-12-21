@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 
 import httpx
 import pytest
@@ -312,6 +314,305 @@ class TestDeleteSongsFromPlaylist:
             )
 
 
+class TestGetPlaylistEntries:
+    @respx.mock
+    async def test_returns_entries(self):
+        respx.get(f"{_JELLYFIN_URL}/Playlists/playlist-1/Items").mock(
+            return_value=httpx.Response(
+                200, json=load_fixture("jellyfin/playlist-items")
+            )
+        )
+
+        provider = _make_provider()
+        entries = await provider.get_playlist_entries(
+            playlist_id="playlist-1", user_id="user-1"
+        )
+
+        assert len(entries) == 2
+        assert entries[0].entry_id == "playlist-item-1"
+        assert entries[0].track_id == "item-1"
+        assert entries[0].is_missing is False
+        assert entries[1].entry_id == "playlist-item-2"
+        assert entries[1].track_id == "item-2"
+        assert entries[1].is_missing is False
+
+
+class TestRemovePlaylistEntries:
+    @respx.mock
+    async def test_removes_entries(self):
+        route = respx.delete(f"{_JELLYFIN_URL}/Playlists/playlist-1/Items")
+        route.mock(return_value=httpx.Response(204))
+
+        provider = _make_provider()
+        result = await provider.remove_playlist_entries(
+            playlist_id="playlist-1",
+            entry_ids=["playlist-item-1", "playlist-item-2"],
+        )
+
+        assert result is None
+        assert route.call_count == 1
+        assert (
+            route.calls[0].request.url.params.get("entryIds")
+            == "playlist-item-1,playlist-item-2"
+        )
+
+    @respx.mock
+    async def test_noop_when_no_entry_ids(self):
+        provider = _make_provider()
+
+        result = await provider.remove_playlist_entries(
+            playlist_id="playlist-1", entry_ids=[]
+        )
+
+        assert result is None
+        assert len(respx.calls) == 0
+
+
+class TestMovePlaylistEntry:
+    @respx.mock
+    async def test_moves_playlist_entry_with_owner_user_token(self):
+        auth_route = respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName")
+        auth_route.mock(
+            return_value=httpx.Response(200, json={"AccessToken": "user-token-1"})
+        )
+        move_route = respx.post(
+            f"{_JELLYFIN_URL}/Playlists/playlist-1/Items/playlist-item-1/Move/2"
+        )
+        move_route.mock(return_value=httpx.Response(204))
+
+        provider = _make_provider()
+        result = await provider.move_playlist_entry(
+            playlist_id="playlist-1",
+            user_id="user-1",
+            entry_id="playlist-item-1",
+            new_index=2,
+            username="apple",
+            password="adminpass",
+        )
+
+        assert result is None
+        assert auth_route.call_count == 1
+        assert move_route.call_count == 1
+
+        auth_request = auth_route.calls[0].request
+        assert json.loads(auth_request.content) == {
+            "Username": "apple",
+            "Pw": "adminpass",
+        }
+        apple_device_id = f"syllogi-{hashlib.sha1(b'apple').hexdigest()[:16]}"
+        assert auth_request.headers["Authorization"].startswith("MediaBrowser ")
+        assert f'DeviceId="{apple_device_id}"' in auth_request.headers["Authorization"]
+
+        move_request = move_route.calls[0].request
+        assert move_request.headers["X-Emby-Token"] == "user-token-1"
+        assert 'Token="user-token-1"' in move_request.headers["Authorization"]
+
+    @respx.mock
+    async def test_raises_when_auth_returns_no_token(self):
+        auth_route = respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName")
+        auth_route.mock(return_value=httpx.Response(200, json={}))
+        move_route = respx.post(
+            f"{_JELLYFIN_URL}/Playlists/playlist-1/Items/playlist-item-1/Move/2"
+        )
+        move_route.mock(return_value=httpx.Response(204))
+
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="Failed to authenticate"):
+            await provider.move_playlist_entry(
+                playlist_id="playlist-1",
+                user_id="user-1",
+                entry_id="playlist-item-1",
+                new_index=2,
+                username="apple",
+                password="adminpass",
+            )
+
+        assert move_route.call_count == 0
+
+    @respx.mock
+    async def test_raises_when_username_missing(self):
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="username is required"):
+            await provider.move_playlist_entry(
+                playlist_id="playlist-1",
+                user_id="user-1",
+                entry_id="playlist-item-1",
+                new_index=2,
+            )
+
+    @respx.mock
+    async def test_accepts_empty_password(self):
+        auth_route = respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName")
+        auth_route.mock(
+            return_value=httpx.Response(200, json={"AccessToken": "user-token-1"})
+        )
+        move_route = respx.post(
+            f"{_JELLYFIN_URL}/Playlists/playlist-1/Items/playlist-item-1/Move/2"
+        )
+        move_route.mock(return_value=httpx.Response(204))
+
+        provider = _make_provider()
+        await provider.move_playlist_entry(
+            playlist_id="playlist-1",
+            user_id="user-1",
+            entry_id="playlist-item-1",
+            new_index=2,
+            username="apple",
+            password="",
+        )
+
+        assert auth_route.call_count == 1
+        assert json.loads(auth_route.calls[0].request.content) == {
+            "Username": "apple",
+            "Pw": "",
+        }
+
+    @respx.mock
+    async def test_reuses_cached_token_for_same_username(self):
+        auth_route = respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName")
+        auth_route.mock(
+            return_value=httpx.Response(200, json={"AccessToken": "user-token-1"})
+        )
+        move_route = respx.post(
+            f"{_JELLYFIN_URL}/Playlists/playlist-1/Items/playlist-item-1/Move/2"
+        )
+        move_route.mock(return_value=httpx.Response(204))
+
+        provider = _make_provider()
+        for _ in range(2):
+            await provider.move_playlist_entry(
+                playlist_id="playlist-1",
+                user_id="user-1",
+                entry_id="playlist-item-1",
+                new_index=2,
+                username="apple",
+                password="adminpass",
+            )
+
+        assert auth_route.call_count == 1
+        assert move_route.call_count == 2
+
+    @respx.mock
+    async def test_raises_on_move_http_error(self):
+        respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName").mock(
+            return_value=httpx.Response(200, json={"AccessToken": "user-token-1"})
+        )
+        respx.post(
+            f"{_JELLYFIN_URL}/Playlists/playlist-1/Items/playlist-item-1/Move/2"
+        ).mock(return_value=httpx.Response(500))
+
+        provider = _make_provider()
+        with pytest.raises(httpx.HTTPStatusError):
+            await provider.move_playlist_entry(
+                playlist_id="playlist-1",
+                user_id="user-1",
+                entry_id="playlist-item-1",
+                new_index=2,
+                username="apple",
+                password="adminpass",
+            )
+
+
+class TestVerifyUserCredentials:
+    @respx.mock
+    async def test_returns_true_on_success(self):
+        respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName").mock(
+            return_value=httpx.Response(200, json={"AccessToken": "user-token-1"})
+        )
+
+        provider = _make_provider()
+        result = await provider.verify_user_credentials("apple", "adminpass")
+
+        assert result is True
+
+    @respx.mock
+    async def test_returns_false_on_wrong_password(self):
+        respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName").mock(
+            return_value=httpx.Response(401)
+        )
+
+        provider = _make_provider()
+        result = await provider.verify_user_credentials("apple", "wrongpass")
+
+        assert result is False
+
+    @respx.mock
+    async def test_wrong_password_after_move_is_not_served_from_cache(self):
+        auth_route = respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName")
+        auth_route.mock(
+            side_effect=[
+                httpx.Response(200, json={"AccessToken": "user-token-1"}),
+                httpx.Response(401),
+            ]
+        )
+        respx.post(
+            f"{_JELLYFIN_URL}/Playlists/playlist-1/Items/playlist-item-1/Move/2"
+        ).mock(return_value=httpx.Response(204))
+
+        provider = _make_provider()
+        await provider.move_playlist_entry(
+            playlist_id="playlist-1",
+            user_id="user-1",
+            entry_id="playlist-item-1",
+            new_index=2,
+            username="apple",
+            password="adminpass",
+        )
+
+        result = await provider.verify_user_credentials("apple", "wrongpass")
+
+        assert result is False
+        assert auth_route.call_count == 2
+        assert json.loads(auth_route.calls[1].request.content) == {
+            "Username": "apple",
+            "Pw": "wrongpass",
+        }
+
+    @respx.mock
+    async def test_returns_false_when_username_empty(self):
+        provider = _make_provider()
+
+        result = await provider.verify_user_credentials("", "")
+
+        assert result is False
+        assert len(respx.calls) == 0
+
+    @respx.mock
+    async def test_returns_false_on_other_http_error(self):
+        respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName").mock(
+            return_value=httpx.Response(500)
+        )
+
+        provider = _make_provider()
+        result = await provider.verify_user_credentials("apple", "adminpass")
+
+        assert result is False
+
+    @respx.mock
+    async def test_device_id_is_deterministic_per_username(self):
+        auth_route = respx.post(f"{_JELLYFIN_URL}/Users/AuthenticateByName")
+        auth_route.mock(
+            return_value=httpx.Response(200, json={"AccessToken": "user-token-1"})
+        )
+        provider_one = _make_provider()
+        provider_two = _make_provider()
+
+        assert await provider_one.verify_user_credentials("apple", "adminpass") is True
+        assert await provider_two.verify_user_credentials("apple", "adminpass") is True
+        assert await provider_two.verify_user_credentials("berry", "adminpass") is True
+
+        apple_device_id = f"syllogi-{hashlib.sha1(b'apple').hexdigest()[:16]}"
+        berry_device_id = f"syllogi-{hashlib.sha1(b'berry').hexdigest()[:16]}"
+        apple_auth = auth_route.calls[0].request.headers["Authorization"]
+        apple_auth_again = auth_route.calls[1].request.headers["Authorization"]
+        berry_auth = auth_route.calls[2].request.headers["Authorization"]
+
+        assert f'DeviceId="{apple_device_id}"' in apple_auth
+        assert apple_auth == apple_auth_again
+        assert f'DeviceId="{berry_device_id}"' in berry_auth
+        assert apple_device_id != berry_device_id
+
+
 class TestSearchTrack:
     @respx.mock
     async def test_returns_matching_tracks(self):
@@ -528,11 +829,13 @@ class TestEnsureDownloadLibraryExists:
 
 class TestWaitForRescan:
     @respx.mock
-    async def test_returns_immediately_when_not_scanning(self, monkeypatch):
-        async def _fail_on_sleep():
-            raise AssertionError("asyncio.sleep should not be called")
+    async def test_waits_grace_period_when_scan_never_starts(self, monkeypatch):
+        sleep_calls = []
 
-        monkeypatch.setattr(asyncio, "sleep", _fail_on_sleep)
+        async def _fake_sleep(seconds):
+            sleep_calls.append(seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
 
         respx.get(f"{_JELLYFIN_URL}/Library/MediaFolders").mock(
             return_value=httpx.Response(
@@ -563,6 +866,58 @@ class TestWaitForRescan:
         result = await provider.wait_for_rescan()
 
         assert result is None
+        assert sleep_calls == [15, 15]
+
+    @respx.mock
+    async def test_waits_for_scan_to_start_then_finishes(self, monkeypatch):
+        sleep_calls = []
+
+        async def _fake_sleep(seconds):
+            sleep_calls.append(seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+
+        respx.get(f"{_JELLYFIN_URL}/Library/MediaFolders").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "Items": [
+                        {
+                            "Name": "Downloads",
+                            "Locations": ["/mnt/music/downloads"],
+                            "CollectionType": "music",
+                            "Id": "lib-downloads",
+                            "RefreshStatus": "Idle",
+                        }
+                    ]
+                },
+            )
+        )
+        respx.post(f"{_JELLYFIN_URL}/Items/lib-downloads/Refresh").mock(
+            return_value=httpx.Response(204)
+        )
+        scanning = [
+            {
+                "Name": "Downloads",
+                "Locations": ["/mnt/music/downloads"],
+                "CollectionType": "music",
+                "ItemId": "lib-downloads",
+                "RefreshStatus": "Active",
+            }
+        ]
+        respx.get(f"{_JELLYFIN_URL}/Library/VirtualFolders").mock(
+            side_effect=[
+                httpx.Response(200, json=load_fixture("jellyfin/virtual-folders")),
+                httpx.Response(200, json=scanning),
+                httpx.Response(200, json=load_fixture("jellyfin/virtual-folders")),
+            ]
+        )
+
+        provider = _make_provider()
+        result = await provider.wait_for_rescan()
+
+        assert result is None
+        assert sleep_calls == [15, 15]
 
     @respx.mock
     async def test_polls_until_scan_completes(self, monkeypatch):

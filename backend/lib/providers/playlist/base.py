@@ -1,6 +1,11 @@
 from abc import ABC, abstractmethod
 
-from lib.models.provider import ProviderPlaylist, ProviderTrack, ProviderUser
+from lib.models.provider import (
+    ProviderPlaylist,
+    ProviderPlaylistEntry,
+    ProviderTrack,
+    ProviderUser,
+)
 
 
 class MusicPlaylistProvider(ABC):
@@ -102,6 +107,44 @@ class MusicPlaylistProvider(ABC):
         password: str,
     ) -> None:
         """Remove tracks from a playlist by their entry IDs."""
+        ...
+
+    @abstractmethod
+    async def get_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        user_id: str,
+        username: str,
+        password: str,
+    ) -> list[ProviderPlaylistEntry]:
+        """Return ordered playlist entries, including missing entries when exposed."""
+        ...
+
+    @abstractmethod
+    async def remove_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        entry_ids: list[str],
+        username: str,
+        password: str,
+    ) -> None:
+        """Remove playlist entries by their entry IDs."""
+        ...
+
+    @abstractmethod
+    async def move_playlist_entry(
+        self,
+        *,
+        playlist_id: str,
+        user_id: str,
+        entry_id: str,
+        new_index: int,
+        username: str,
+        password: str,
+    ) -> None:
+        """Move a playlist entry to the given 0-based index."""
         ...
 
     @abstractmethod
