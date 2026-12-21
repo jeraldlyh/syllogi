@@ -10,7 +10,7 @@ from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, UFID, USLT
 from mutagen.mp3 import MP3
 from mutagen.oggopus import OggOpus
 
-from lib.cover import get_image_mime
+from lib.cover_art import get_image_mime
 from lib.models.library import AudioTags
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
 from lib.utils import as_list
@@ -300,8 +300,8 @@ def write_audio_tags(file_path: str, tags: AudioTags) -> None:
     logger.info(f"Wrote tags: {file_path}")
 
 
-def _cover_mime(data: bytes, mime: str | None) -> str:
-    """Return the stored cover MIME type, else the sniffed type, else JPEG."""
+def _cover_art_mime(data: bytes, mime: str | None) -> str:
+    """Return the stored cover art MIME type, else the sniffed type, else JPEG."""
 
     return mime or get_image_mime(data) or "image/jpeg"
 
@@ -319,7 +319,7 @@ def _parse_vorbis_pictures(values) -> list[Picture]:
 
 
 def _select_front_picture(pictures: list) -> Picture | APIC | None:
-    """Prefer a front cover (type 3), falling back to the first picture."""
+    """Prefer a front cover art (type 3), falling back to the first picture."""
 
     for picture in pictures:
         if picture.type == 3:
@@ -327,8 +327,8 @@ def _select_front_picture(pictures: list) -> Picture | APIC | None:
     return pictures[0] if pictures else None
 
 
-def read_cover(file_path: str) -> tuple[bytes, str] | None:
-    """Read the embedded front cover bytes and MIME type from an audio file."""
+def read_cover_art(file_path: str) -> tuple[bytes, str] | None:
+    """Read the embedded front cover art bytes and MIME type from an audio file."""
 
     try:
         readable_path = resolve_existing_path(file_path)
@@ -341,7 +341,7 @@ def read_cover(file_path: str) -> tuple[bytes, str] | None:
                 return None
 
             data = bytes(picture.data)
-            return data, _cover_mime(data, picture.mime)
+            return data, _cover_art_mime(data, picture.mime)
 
         if extension == ".mp3":
             audio = MP3(readable_path)
@@ -352,7 +352,7 @@ def read_cover(file_path: str) -> tuple[bytes, str] | None:
                 return None
 
             data = bytes(frame.data)
-            return data, _cover_mime(data, frame.mime)
+            return data, _cover_art_mime(data, frame.mime)
 
         if extension == ".opus":
             audio = OggOpus(readable_path)
@@ -361,7 +361,7 @@ def read_cover(file_path: str) -> tuple[bytes, str] | None:
 
             if picture is not None:
                 data = bytes(picture.data)
-                return data, _cover_mime(data, picture.mime)
+                return data, _cover_art_mime(data, picture.mime)
 
             legacy = as_list(audio.get("coverart"))
 
@@ -369,12 +369,12 @@ def read_cover(file_path: str) -> tuple[bytes, str] | None:
                 data = base64.b64decode(legacy[0])
                 mime = _get_first_value(audio.get("coverartmime"))
 
-                return data, _cover_mime(data, mime)
+                return data, _cover_art_mime(data, mime)
 
             return None
         return None
     except MutagenError, OSError, KeyError, ValueError, TypeError:
-        logger.warning(f"Failed to read cover: {file_path}")
+        logger.warning(f"Failed to read cover art: {file_path}")
         return None
 
 
@@ -387,8 +387,8 @@ def _new_picture(data: bytes, mime: str) -> Picture:
     return picture
 
 
-def write_cover(file_path: str, data: bytes, mime: str) -> None:
-    """Replace every embedded picture with a single front cover."""
+def write_cover_art(file_path: str, data: bytes, mime: str) -> None:
+    """Replace every embedded picture with a single front cover art image."""
 
     writable_path = resolve_existing_path(file_path)
     extension = get_extension(file_path)
@@ -430,10 +430,10 @@ def write_cover(file_path: str, data: bytes, mime: str) -> None:
     else:
         raise ValueError(f"Unsupported file format: {file_path}")
 
-    logger.info(f"Wrote cover: {file_path}")
+    logger.info(f"Wrote cover art: {file_path}")
 
 
-def remove_cover(file_path: str) -> None:
+def remove_cover_art(file_path: str) -> None:
     """Remove every embedded picture from an audio file."""
 
     writable_path = resolve_existing_path(file_path)
@@ -466,7 +466,7 @@ def remove_cover(file_path: str) -> None:
     else:
         raise ValueError(f"Unsupported file format: {file_path}")
 
-    logger.info(f"Removed cover: {file_path}")
+    logger.info(f"Removed cover art: {file_path}")
 
 
 async def tag_audio_file(

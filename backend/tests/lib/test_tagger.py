@@ -14,12 +14,12 @@ from lib.tagger import (
     is_synced_lyrics,
     is_valid_lyrics,
     read_audio_tags,
-    read_cover,
-    remove_cover,
+    read_cover_art,
+    remove_cover_art,
     resolve_existing_path,
     tag_audio_file,
     write_audio_tags,
-    write_cover,
+    write_cover_art,
 )
 
 _AUDIO_FIXTURES = {
@@ -385,36 +385,39 @@ class TestCoverArt:
         return file_path
 
     @pytest.mark.parametrize("extension", [".flac", ".mp3", ".opus"])
-    def test_round_trips_cover(self, tmp_path, extension):
+    def test_round_trips_cover_art(self, tmp_path, extension):
         file_path = self._make_audio_file(tmp_path, extension)
-        data = b"\x89PNG\r\n\x1a\nfake-cover"
+        data = b"\x89PNG\r\n\x1a\nfake-cover-art"
 
-        assert read_cover(str(file_path)) is None
+        assert read_cover_art(str(file_path)) is None
 
-        write_cover(str(file_path), data, "image/png")
+        write_cover_art(str(file_path), data, "image/png")
 
-        assert read_cover(str(file_path)) == (data, "image/png")
+        assert read_cover_art(str(file_path)) == (data, "image/png")
 
-        remove_cover(str(file_path))
+        remove_cover_art(str(file_path))
 
-        assert read_cover(str(file_path)) is None
+        assert read_cover_art(str(file_path)) is None
 
     @pytest.mark.parametrize("extension", [".flac", ".mp3", ".opus"])
     def test_replaces_all_existing_pictures(self, tmp_path, extension):
         file_path = self._make_audio_file(tmp_path, extension)
 
-        write_cover(str(file_path), b"\xff\xd8\xfffirst", "image/jpeg")
-        write_cover(str(file_path), b"\x89PNG\r\n\x1a\nsecond", "image/png")
+        write_cover_art(str(file_path), b"\xff\xd8\xfffirst", "image/jpeg")
+        write_cover_art(str(file_path), b"\x89PNG\r\n\x1a\nsecond", "image/png")
 
-        assert read_cover(str(file_path)) == (b"\x89PNG\r\n\x1a\nsecond", "image/png")
+        assert read_cover_art(str(file_path)) == (
+            b"\x89PNG\r\n\x1a\nsecond",
+            "image/png",
+        )
         assert _picture_count(file_path, extension) == 1
 
     @pytest.mark.parametrize("extension", [".flac", ".mp3", ".opus"])
-    def test_writing_tags_preserves_cover(self, tmp_path, extension):
+    def test_writing_tags_preserves_cover_art(self, tmp_path, extension):
         file_path = self._make_audio_file(tmp_path, extension)
-        data = b"\x89PNG\r\n\x1a\nfake-cover"
+        data = b"\x89PNG\r\n\x1a\nfake-cover-art"
 
-        write_cover(str(file_path), data, "image/png")
+        write_cover_art(str(file_path), data, "image/png")
         write_audio_tags(
             str(file_path),
             AudioTags(
@@ -428,9 +431,9 @@ class TestCoverArt:
             ),
         )
 
-        assert read_cover(str(file_path)) == (data, "image/png")
+        assert read_cover_art(str(file_path)) == (data, "image/png")
 
-    def test_prefers_front_cover_over_first_picture(self, tmp_path):
+    def test_prefers_front_cover_art_over_first_picture(self, tmp_path):
         file_path = self._make_audio_file(tmp_path, ".flac")
         audio = FLAC(str(file_path))
 
@@ -447,7 +450,10 @@ class TestCoverArt:
         audio.add_picture(front)
         audio.save()
 
-        assert read_cover(str(file_path)) == (b"\x89PNG\r\n\x1a\nfront", "image/png")
+        assert read_cover_art(str(file_path)) == (
+            b"\x89PNG\r\n\x1a\nfront",
+            "image/png",
+        )
 
     def test_opus_write_drops_legacy_coverart(self, tmp_path):
         file_path = self._make_audio_file(tmp_path, ".opus")
@@ -456,9 +462,9 @@ class TestCoverArt:
         audio["coverartmime"] = ["image/jpeg"]
         audio.save()
 
-        write_cover(str(file_path), b"\xff\xd8\xffnew", "image/jpeg")
+        write_cover_art(str(file_path), b"\xff\xd8\xffnew", "image/jpeg")
         audio = OggOpus(str(file_path))
 
         assert "coverart" not in audio
         assert "coverartmime" not in audio
-        assert read_cover(str(file_path)) == (b"\xff\xd8\xffnew", "image/jpeg")
+        assert read_cover_art(str(file_path)) == (b"\xff\xd8\xffnew", "image/jpeg")

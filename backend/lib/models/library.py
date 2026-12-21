@@ -53,3 +53,25 @@ class LyricsCandidate:
             "plain_lyrics": self.plain_lyrics,
             "synced_lyrics": self.synced_lyrics,
         }
+
+
+@dataclass
+class CoverArtCandidate:
+    """A cover art match returned by a cover art provider."""
+
+    source: str
+    url: str
+    thumbnail_url: str
+    title: str
+    artist_name: str
+
+    def to_dict(self) -> dict:
+        """Convert the CoverArtCandidate to a dictionary representation."""
+
+        return {
+            "source": self.source,
+            "url": self.url,
+            "thumbnail_url": self.thumbnail_url,
+            "title": self.title,
+            "artist_name": self.artist_name,
+        }
