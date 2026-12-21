@@ -56,6 +56,7 @@ export interface LibraryTrack {
 export interface LibraryTrackDetail extends Omit<LibraryTrack, "tags"> {
   tags: AudioTags;
   frames: Record<TagField, string>;
+  has_cover_art: boolean;
 }
 
 export interface LibrarySummary {
@@ -120,6 +121,20 @@ export interface RecordingMatch {
   genres: string[];
   score: number;
   url: string;
+}
+
+export interface CoverArtCandidate {
+  source: "coverartarchive" | "deezer";
+  url: string;
+  thumbnail_url: string;
+  title: string;
+  artist_name: string;
+}
+
+export interface CoverArtQuery {
+  artist_name?: string;
+  album_name?: string;
+  musicbrainz_id?: string;
 }
 
 export interface LibraryFilters {
@@ -266,6 +281,32 @@ export const useRecordingMatches = (query: string | null) => {
 export const useLyricsCandidates = (query: string | null) => {
   const { data, error, isLoading } = useSWR<ApiResponse<LyricsCandidate[]>>(
     query ? `/library/lyrics?q=${encodeURIComponent(query)}` : null,
+    fetcher,
+    { revalidateOnFocus: false, keepPreviousData: true },
+  );
+
+  return {
+    data: data?.data,
+    isLoading: Boolean(query) && isLoading,
+    isError: error,
+  };
+};
+
+export const useCoverArtCandidates = (params: CoverArtQuery | null) => {
+  const search = new URLSearchParams();
+
+  if (params?.artist_name) search.set("artist_name", params.artist_name);
+  if (params?.album_name) search.set("album_name", params.album_name);
+  if (params?.musicbrainz_id) {
+    search.set("musicbrainz_id", params.musicbrainz_id);
+  }
+
+  const query =
+    params && (params.musicbrainz_id || params.artist_name)
+      ? `/library/cover-art/candidates?${search.toString()}`
+      : null;
+  const { data, error, isLoading } = useSWR<ApiResponse<CoverArtCandidate[]>>(
+    query,
     fetcher,
     { revalidateOnFocus: false, keepPreviousData: true },
   );

@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { CoverArtPanel } from "./cover-art-panel";
 import { LyricsPanel } from "./lyrics-panel";
 import { RecordingPanel } from "./recording-panel";
 import { TagRow } from "./tag-row";
@@ -122,6 +123,14 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
       : isChanged(field as keyof Draft),
   );
   const searchQuery = [draft.artist, draft.title].filter(Boolean).join(" ");
+  const coverArtQuery =
+    baseline.musicbrainz_id || baseline.artist
+      ? {
+          musicbrainz_id: baseline.musicbrainz_id || undefined,
+          artist_name: baseline.artist || undefined,
+          album_name: baseline.album || undefined,
+        }
+      : null;
   const hasUpgradeTags = Boolean(
     baseline.artist.trim() && baseline.title.trim(),
   );
@@ -460,6 +469,14 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
           </div>
           <div className="flex min-h-0 flex-col lg:flex-1">
             <LyricsPanel initialQuery={searchQuery} onApply={applyLyrics} />
+          </div>
+          <div className="flex min-h-0 flex-col lg:flex-1">
+            <CoverArtPanel
+              path={detail.path}
+              hasCoverArt={detail.has_cover_art}
+              query={coverArtQuery}
+              onSaved={onSaved}
+            />
           </div>
         </div>
       </div>
