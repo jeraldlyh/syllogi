@@ -1,7 +1,11 @@
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from lib.download import download_missing_tracks, upgrade_non_lossless_tracks
+from lib.download import (
+    download_missing_tracks,
+    upgrade_non_lossless_tracks,
+    upgrade_track,
+)
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
 
@@ -276,7 +280,7 @@ class TestUpgradeNonLosslessTracks:
             upgraded = await upgrade_non_lossless_tracks(tracks=[track])
 
         assert upgraded == []
-        mocks["os.remove"].assert_called_once()
+        mocks["os.remove"].assert_not_called()
         mocks["download_track_slskd"].assert_awaited_once_with(
             artist_name="Test Artist",
             track_name="Test Track",
@@ -284,3 +288,84 @@ class TestUpgradeNonLosslessTracks:
             duration=300,
             lossless_only=True,
         )
+
+
+class TestUpgradeTrack:
+    async def test_returns_false_when_slskd_not_configured(self):
+        with _patch_upgrade_mocks(
+            is_slskd_configured=MagicMock(return_value=False)
+        ) as mocks:
+            result = await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path="/music/Test Track.mp3",
+            )
+
+        assert result is False
+        mocks["download_track_slskd"].assert_not_awaited()
+        mocks["os.remove"].assert_not_called()
+
+    async def test_removes_existing_file_after_success(self):
+        with _patch_upgrade_mocks() as mocks:
+            result = await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path="/music/Test Track.mp3",
+            )
+
+        assert result is True
+        mocks["download_track_slskd"].assert_awaited_once_with(
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+            lossless_only=True,
+        )
+        mocks["os.remove"].assert_called_once_with("/music/Test Track.mp3")
+
+    async def test_keeps_existing_file_when_download_fails(self):
+        with _patch_upgrade_mocks(
+            download_track_slskd=AsyncMock(return_value=False)
+        ) as mocks:
+            result = await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path="/music/Test Track.mp3",
+            )
+
+        assert result is False
+        mocks["os.remove"].assert_not_called()
+
+    async def test_does_not_remove_lossless_existing_file(self):
+        with _patch_upgrade_mocks() as mocks:
+            result = await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path="/music/Test Track.flac",
+            )
+
+        assert result is True
+        mocks["os.remove"].assert_not_called()
+
+    async def test_returns_true_when_removing_existing_file_fails(self):
+        with _patch_upgrade_mocks(
+            **{"os.remove": MagicMock(side_effect=OSError("busy"))}
+        ) as mocks:
+            result = await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path="/music/Test Track.mp3",
+            )
+
+        assert result is True
+        mocks["os.remove"].assert_called_once_with("/music/Test Track.mp3")

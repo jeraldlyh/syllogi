@@ -23,6 +23,7 @@ from lib.utils import (
     find_downloaded_file,
     get_download_path,
     is_track_exists_in_path,
+    is_track_lossless,
     set_media_permissions,
 )
 
@@ -318,6 +319,7 @@ async def _rename_slskd_download(
     artist_name: str,
     track_name: str,
     album_name: str,
+    lossless_only: bool = False,
 ) -> bool:
     """Move a completed slskd download to the standard download path.
 
@@ -328,7 +330,9 @@ async def _rename_slskd_download(
 
     Returns True if the file exists at the correct location after the operation.
     """
-    if is_track_exists_in_path(
+    track_exists = is_track_lossless if lossless_only else is_track_exists_in_path
+
+    if track_exists(
         artist_name=artist_name, track_name=track_name, album_name=album_name
     ):
         logger.info(
@@ -378,7 +382,7 @@ async def _rename_slskd_download(
     download_dir = Path(str(get_environment_variable("DOWNLOAD_DIR")))
     _cleanup_empty_dirs(src=old_dir, dest=download_dir)
 
-    return is_track_exists_in_path(
+    return track_exists(
         artist_name=artist_name, track_name=track_name, album_name=album_name
     )
 
@@ -551,6 +555,7 @@ async def download_track_slskd(
                         artist_name=artist_name,
                         track_name=track_name,
                         album_name=album_name,
+                        lossless_only=lossless_only,
                     )
 
                     if rename_success:

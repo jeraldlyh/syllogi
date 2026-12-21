@@ -1,6 +1,7 @@
 import logging
 import os
 import uuid
+from pathlib import Path
 
 from fastapi import HTTPException, status
 
@@ -16,6 +17,7 @@ from lib.slskd import download_track_slskd
 from lib.tagger import tag_audio_file
 from lib.track import find_track
 from lib.utils import (
+    LOSSLESS_EXTENSIONS,
     format_exception,
     get_existing_track_path,
     get_now,
@@ -113,15 +115,57 @@ async def download_missing_tracks(
     return found_tracks_after_download, missing_tracks_after_download
 
 
+async def upgrade_track(
+    *,
+    artist_name: str,
+    track_name: str,
+    album_name: str,
+    duration: int,
+    existing_path: str,
+) -> bool:
+    """Attempt to upgrade a single track to FLAC via slskd.
+
+    The existing file is only removed after the lossless download succeeds.
+    """
+
+    if not is_slskd_configured():
+        return False
+
+    formatted_name = f"{artist_name} - {album_name}: {track_name}"
+    logger.info(f"{formatted_name}: Attempting lossless upgrade via slskd")
+
+    is_success = await download_track_slskd(
+        artist_name=artist_name,
+        track_name=track_name,
+        album_name=album_name,
+        duration=duration,
+        lossless_only=True,
+    )
+
+    if not is_success:
+        logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED, keeping original file")
+        return False
+
+    if Path(existing_path).suffix.lower() not in LOSSLESS_EXTENSIONS:
+        try:
+            os.remove(existing_path)
+        except OSError as e:
+            logger.warning(f"{formatted_name}: Failed to remove non-lossless file: {e}")
+
+    logger.info(f"{formatted_name}: UPGRADED TO LOSSLESS")
+
+    return True
+
+
 async def upgrade_non_lossless_tracks(
     *,
     tracks: list[ProviderTrack],
 ) -> list[ProviderTrack]:
     """Attempt to upgrade non-lossless tracks to FLAC via slskd.
 
-    For each track that exists on disk in a non-lossless format, the old file is
-    deleted before attempting the FLAC download. If the download fails, the track
-    will be re-downloaded from scratch on the next sync.
+    For each track that exists on disk in a non-lossless format, a lossless
+    download is attempted. The old file is only removed after the download
+    succeeds, so a failed upgrade keeps the original file.
 
     Returns a list of tracks that were successfully upgraded.
     """
@@ -135,7 +179,6 @@ async def upgrade_non_lossless_tracks(
         track_name = track.track_name
         album_name = track.album_name
         duration = int(track.duration_ticks / 10_000_000) if track.duration_ticks else 0
-        formatted_name = f"{artist_name} - {album_name}: {track_name}"
 
         if not is_track_exists_in_path(
             artist_name=artist_name, track_name=track_name, album_name=album_name
@@ -154,30 +197,16 @@ async def upgrade_non_lossless_tracks(
         if not existing_path:
             continue
 
-        try:
-            os.remove(existing_path)
-            logger.info(f"{formatted_name}: Removed non-lossless file for upgrade")
-        except OSError as e:
-            logger.warning(
-                f"{formatted_name}: Failed to remove non-lossless file, skipping upgrade: {e}"
-            )
-            continue
-
-        logger.info(f"{formatted_name}: Attempting lossless upgrade via slskd")
-
-        is_success = await download_track_slskd(
+        is_success = await upgrade_track(
             artist_name=artist_name,
             track_name=track_name,
             album_name=album_name,
             duration=duration,
-            lossless_only=True,
+            existing_path=existing_path,
         )
 
         if is_success:
             upgraded.append(track)
-            logger.info(f"{formatted_name}: UPGRADED TO LOSSLESS")
-        else:
-            logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED")
 
     return upgraded
 

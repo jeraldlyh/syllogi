@@ -1,11 +1,16 @@
 from pathlib import Path
 
 from lib.models.slskd import (
+    SlskdDownloadFile,
     SlskdSearchFile,
     SlskdSearchResult,
     SlskdTrackCandidate,
 )
-from lib.slskd import _cleanup_empty_dirs, _get_ranked_candidates
+from lib.slskd import (
+    _cleanup_empty_dirs,
+    _get_ranked_candidates,
+    _rename_slskd_download,
+)
 
 
 def _make_search_file(
@@ -236,6 +241,87 @@ class TestGetRankedCandidates:
         assert candidates == []
 
 
+def _make_download_file(local_path: str) -> SlskdDownloadFile:
+    return SlskdDownloadFile(
+        id="1",
+        username="user1",
+        direction="Download",
+        filename="/music/Artist/Track.flac",
+        size=4,
+        start_offset=0,
+        state="Completed, Succeeded",
+        state_description="",
+        requested_at="",
+        enqueued_at="",
+        started_at="",
+        ended_at="",
+        bytes_transferred=4,
+        average_speed=0.0,
+        bytes_remaining=0,
+        elapsed_time="",
+        percent_complete=100,
+        remaining_time="",
+        local_path=local_path,
+    )
+
+
+class TestRenameSlskdDownload:
+    async def test_lossless_only_moves_flac_when_mp3_exists_at_target(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        incoming_dir = tmp_path / "incoming"
+        incoming_dir.mkdir()
+        source = incoming_dir / "Track.flac"
+        source.write_bytes(b"flac")
+
+        target_dir = tmp_path / "Artist"
+        target_dir.mkdir()
+        mp3 = target_dir / "Track.mp3"
+        mp3.write_bytes(b"mp3")
+
+        result = await _rename_slskd_download(
+            downloaded_file=_make_download_file(str(source)),
+            artist_name="Artist",
+            track_name="Track",
+            album_name="",
+            lossless_only=True,
+        )
+
+        assert result is True
+        assert (target_dir / "Track.flac").exists()
+        assert mp3.exists()
+        assert not source.exists()
+
+    async def test_without_lossless_only_short_circuits_on_existing_mp3(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        incoming_dir = tmp_path / "incoming"
+        incoming_dir.mkdir()
+        source = incoming_dir / "Track.flac"
+        source.write_bytes(b"flac")
+
+        target_dir = tmp_path / "Artist"
+        target_dir.mkdir()
+        mp3 = target_dir / "Track.mp3"
+        mp3.write_bytes(b"mp3")
+
+        result = await _rename_slskd_download(
+            downloaded_file=_make_download_file(str(source)),
+            artist_name="Artist",
+            track_name="Track",
+            album_name="",
+        )
+
+        assert result is True
+        assert not (target_dir / "Track.flac").exists()
+        assert source.exists()
+        assert mp3.exists()
+
+
 class TestCleanupEmptyDirs:
     def test_removes_empty_directories_between_src_and_dest(self, tmp_path: Path):
         src = tmp_path / "a" / "b" / "c"
@@ -276,4 +362,3 @@ class TestCleanupEmptyDirs:
         _cleanup_empty_dirs(src=target, dest=target)
 
         assert target.exists()
-

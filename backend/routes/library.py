@@ -13,6 +13,8 @@ from db.library import (
     upsert_tracks,
 )
 from db.session import SessionDep
+from lib.download import upgrade_track
+from lib.env import is_slskd_configured
 from lib.library import (
     delete_empty_folders,
     delete_library_tracks,
@@ -27,6 +29,7 @@ from lib.providers import get_provider
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.tagger import get_tag_frames, write_audio_tags
+from lib.utils import LOSSLESS_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,10 @@ class UpdateTagsRequest(BaseModel):
     genres: list[str] = Field(default_factory=list, max_length=32)
     lyrics: str = Field(default="", max_length=65536)
     musicbrainz_id: str = Field(default="", max_length=64)
+
+
+class UpgradeTrackRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
 
 
 @router.get(
@@ -463,6 +470,96 @@ def _update_library_track(
         **track.to_dict(lyrics=lyrics),
         "frames": get_tag_frames(str(file_path)),
     }
+
+
+async def _run_track_upgrade(
+    *,
+    artist_name: str,
+    track_name: str,
+    album_name: str,
+    duration: int,
+    existing_path: str,
+) -> None:
+    upgraded = await upgrade_track(
+        artist_name=artist_name,
+        track_name=track_name,
+        album_name=album_name,
+        duration=duration,
+        existing_path=existing_path,
+    )
+
+    if upgraded:
+        await get_provider().rescan_library()
+        trigger_library_sweep(force=True)
+
+
+@router.post(
+    path="/upgrade",
+    summary="Upgrade a library file to lossless",
+    description=(
+        "Download a FLAC copy of the named library file via slskd in the background. "
+        "The original file is removed only after the lossless download succeeds."
+    ),
+    responses={
+        200: {
+            "description": "Upgrade started successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "started": True,
+                            "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
+def _upgrade_library_track(
+    item: UpgradeTrackRequest,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    file_path = resolve_library_path(item.path)
+    result = read_library_track(file_path)
+
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unable to read tags from {item.path}",
+        )
+
+    track, _lyrics = result
+
+    if track.format == "flac" or file_path.suffix.lower() in LOSSLESS_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Track is already lossless",
+        )
+
+    if not track.artist or not track.title:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Track needs artist and title tags to search for an upgrade",
+        )
+
+    if not is_slskd_configured():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="slskd is not configured",
+        )
+
+    background_tasks.add_task(
+        _run_track_upgrade,
+        artist_name=track.artist,
+        track_name=track.title,
+        album_name=track.album,
+        duration=track.duration,
+        existing_path=str(file_path),
+    )
+
+    return {"started": True, "path": item.path}
 
 
 @router.get(
