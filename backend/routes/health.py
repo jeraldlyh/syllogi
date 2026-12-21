@@ -1,8 +1,7 @@
-import httpx
 from fastapi import APIRouter
 
 from lib.env import is_slskd_configured
-from lib.slskd import _slskd
+from lib.slskd import is_slskd_reachable
 
 router = APIRouter()
 
@@ -49,8 +48,4 @@ async def slskd_health():
     if not is_slskd_configured():
         return {"configured": False, "connected": False}
 
-    try:
-        await _slskd("/health")
-        return {"configured": True, "connected": True}
-    except httpx.HTTPError:
-        return {"configured": True, "connected": False}
+    return {"configured": True, "connected": await is_slskd_reachable()}

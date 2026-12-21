@@ -75,6 +75,16 @@ async def _slskd(
         return response.text
 
 
+async def is_slskd_reachable() -> bool:
+    """Check whether slskd answers its health endpoint."""
+
+    try:
+        await _slskd("/health")
+        return True
+    except httpx.HTTPError:
+        return False
+
+
 async def _search_slskd_track(search_text: str) -> str:
     """Initiate a search on slskd. Returns the search ID."""
 

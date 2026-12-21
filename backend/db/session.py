@@ -37,7 +37,7 @@ def get_isolated_session():
 
 SessionDep = Annotated[Session, Depends(get_session)]
 
-engine = create_engine(get_connection_string())
+engine = create_engine(get_connection_string(), pool_pre_ping=True)
 
 
 def create_db_and_tables():

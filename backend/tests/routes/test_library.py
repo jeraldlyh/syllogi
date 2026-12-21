@@ -36,6 +36,7 @@ def _patch_upgrade_route(
     readable: bool = True,
     file_path: Path | None = None,
     slskd_configured: bool = True,
+    slskd_reachable: bool = True,
 ):
     file_path = file_path or Path("/downloads/Artist/Album/Track.mp3")
     track = track or _make_library_track()
@@ -52,6 +53,9 @@ def _patch_upgrade_route(
     )
     monkeypatch.setattr(
         library_routes, "is_slskd_configured", MagicMock(return_value=slskd_configured)
+    )
+    monkeypatch.setattr(
+        library_routes, "is_slskd_reachable", AsyncMock(return_value=slskd_reachable)
     )
     monkeypatch.setattr(library_routes, "upgrade_track_task", task)
     monkeypatch.setattr(
@@ -77,7 +81,7 @@ class TestUpgradeLibraryTrack:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            library_routes._upgrade_library_track(
+            await library_routes._upgrade_library_track(
                 session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.flac"),
                 background_tasks=BackgroundTasks(),
@@ -94,7 +98,7 @@ class TestUpgradeLibraryTrack:
         _patch_upgrade_route(monkeypatch, track=track)
 
         with pytest.raises(HTTPException) as exc_info:
-            library_routes._upgrade_library_track(
+            await library_routes._upgrade_library_track(
                 session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
                 background_tasks=BackgroundTasks(),
@@ -112,7 +116,7 @@ class TestUpgradeLibraryTrack:
         _patch_upgrade_route(monkeypatch, slskd_configured=False)
 
         with pytest.raises(HTTPException) as exc_info:
-            library_routes._upgrade_library_track(
+            await library_routes._upgrade_library_track(
                 session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
                 background_tasks=BackgroundTasks(),
@@ -121,11 +125,28 @@ class TestUpgradeLibraryTrack:
         assert exc_info.value.status_code == 400
         assert exc_info.value.detail == "slskd is not configured"
 
+    async def test_rejects_when_slskd_unreachable(self, monkeypatch, session: Session):
+        task, _provider = _patch_upgrade_route(monkeypatch, slskd_reachable=False)
+        background_tasks = BackgroundTasks()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._upgrade_library_track(
+                session=session,
+                item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
+                background_tasks=background_tasks,
+            )
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.detail == "slskd is not reachable"
+        assert library_routes._get_upgrade_sessions(session=session) == []
+        assert len(background_tasks.tasks) == 0
+        task.assert_not_awaited()
+
     async def test_rejects_unreadable_track(self, monkeypatch, session: Session):
         _patch_upgrade_route(monkeypatch, readable=False)
 
         with pytest.raises(HTTPException) as exc_info:
-            library_routes._upgrade_library_track(
+            await library_routes._upgrade_library_track(
                 session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
                 background_tasks=BackgroundTasks(),
@@ -138,7 +159,7 @@ class TestUpgradeLibraryTrack:
         task, provider = _patch_upgrade_route(monkeypatch, track=track)
         background_tasks = BackgroundTasks()
 
-        response = library_routes._upgrade_library_track(
+        response = await library_routes._upgrade_library_track(
             session=session,
             item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
             background_tasks=background_tasks,
@@ -170,13 +191,13 @@ class TestUpgradeLibraryTrack:
         task, _provider = _patch_upgrade_route(monkeypatch)
         item = UpgradeTrackRequest(path="Artist/Album/Track.mp3")
 
-        first = library_routes._upgrade_library_track(
+        first = await library_routes._upgrade_library_track(
             session=session,
             item=item,
             background_tasks=BackgroundTasks(),
         )
         second_tasks = BackgroundTasks()
-        second = library_routes._upgrade_library_track(
+        second = await library_routes._upgrade_library_track(
             session=session,
             item=item,
             background_tasks=second_tasks,

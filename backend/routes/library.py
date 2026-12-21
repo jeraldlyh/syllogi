@@ -36,6 +36,7 @@ from lib.models.library import AudioTags
 from lib.providers import get_provider
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
+from lib.slskd import is_slskd_reachable
 from lib.tagger import get_tag_frames, write_audio_tags
 from lib.utils import LOSSLESS_EXTENSIONS
 
@@ -513,10 +514,11 @@ def _update_library_track(
                     }
                 }
             },
-        }
+        },
+        503: {"description": "slskd is not reachable"},
     },
 )
-def _upgrade_library_track(
+async def _upgrade_library_track(
     session: SessionDep,
     item: UpgradeTrackRequest,
     background_tasks: BackgroundTasks,
@@ -548,6 +550,12 @@ def _upgrade_library_track(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="slskd is not configured",
+        )
+
+    if not await is_slskd_reachable():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="slskd is not reachable",
         )
 
     active_session = get_active_upgrade_session(session, item.path)

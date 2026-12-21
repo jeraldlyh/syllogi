@@ -1,5 +1,9 @@
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+import httpx
+
+from lib import slskd as slskd_module
 from lib.models.slskd import (
     SlskdDownloadFile,
     SlskdSearchFile,
@@ -10,6 +14,7 @@ from lib.slskd import (
     _cleanup_empty_dirs,
     _get_ranked_candidates,
     _rename_slskd_download,
+    is_slskd_reachable,
 )
 
 
@@ -362,3 +367,19 @@ class TestCleanupEmptyDirs:
         _cleanup_empty_dirs(src=target, dest=target)
 
         assert target.exists()
+
+
+class TestIsSlskdReachable:
+    async def test_returns_true_when_health_succeeds(self, monkeypatch):
+        monkeypatch.setattr(slskd_module, "_slskd", AsyncMock(return_value=None))
+
+        assert await is_slskd_reachable() is True
+
+    async def test_returns_false_on_connect_error(self, monkeypatch):
+        monkeypatch.setattr(
+            slskd_module,
+            "_slskd",
+            AsyncMock(side_effect=httpx.ConnectError("boom")),
+        )
+
+        assert await is_slskd_reachable() is False
