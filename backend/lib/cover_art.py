@@ -68,59 +68,65 @@ async def download_cover_art(url: str) -> tuple[bytes, str]:
     content = b""
 
     try:
-        async with httpx.AsyncClient(
-            timeout=DOWNLOAD_TIMEOUT,
-            follow_redirects=False,
-        ) as client:
-            current_url = url
+        async with asyncio.timeout(DOWNLOAD_TIMEOUT):
+            async with httpx.AsyncClient(
+                timeout=DOWNLOAD_TIMEOUT,
+                follow_redirects=False,
+            ) as client:
+                current_url = url
 
-            for hop in range(MAX_REDIRECTS + 1):
-                if not is_allowed_cover_art_url(current_url):
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Cover art URL host is not allowed",
-                    )
+                for hop in range(MAX_REDIRECTS + 1):
+                    if not is_allowed_cover_art_url(current_url):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Cover art URL host is not allowed",
+                        )
 
-                async with client.stream("GET", current_url) as response:
-                    if response.status_code in REDIRECT_STATUSES:
-                        location = response.headers.get("location")
+                    async with client.stream("GET", current_url) as response:
+                        if response.status_code in REDIRECT_STATUSES:
+                            location = response.headers.get("location")
 
-                        if not location:
+                            if not location:
+                                raise HTTPException(
+                                    status_code=status.HTTP_502_BAD_GATEWAY,
+                                    detail="Cover art download failed",
+                                )
+                            if hop >= MAX_REDIRECTS:
+                                raise HTTPException(
+                                    status_code=status.HTTP_502_BAD_GATEWAY,
+                                    detail="Too many cover art redirects",
+                                )
+                            current_url = urljoin(current_url, location)
+                            continue
+
+                        if response.status_code == status.HTTP_404_NOT_FOUND:
+                            raise HTTPException(
+                                status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Cover art not found",
+                            )
+                        if response.status_code >= 400:
                             raise HTTPException(
                                 status_code=status.HTTP_502_BAD_GATEWAY,
                                 detail="Cover art download failed",
                             )
-                        if hop >= MAX_REDIRECTS:
-                            raise HTTPException(
-                                status_code=status.HTTP_502_BAD_GATEWAY,
-                                detail="Too many cover art redirects",
-                            )
-                        current_url = urljoin(current_url, location)
-                        continue
 
-                    if response.status_code == status.HTTP_404_NOT_FOUND:
-                        raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail="Cover art not found",
-                        )
-                    if response.status_code >= 400:
-                        raise HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail="Cover art download failed",
-                        )
-
-                    data = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        data.extend(chunk)
-                        if len(data) > MAX_COVER_ART_BYTES:
-                            raise HTTPException(
-                                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                                detail="Cover art image is too large",
-                            )
-                    content = bytes(data)
-                    break
+                        data = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            data.extend(chunk)
+                            if len(data) > MAX_COVER_ART_BYTES:
+                                raise HTTPException(
+                                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                                    detail="Cover art image is too large",
+                                )
+                        content = bytes(data)
+                        break
     except HTTPException:
         raise
+    except TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Cover art download timed out",
+        )
     except httpx.HTTPError as e:
         logger.warning(f"Failed to download cover art from {url}: {e}")
         raise HTTPException(

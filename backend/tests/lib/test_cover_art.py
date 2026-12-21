@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -67,6 +68,28 @@ class TestDownloadCoverArtRedirects:
 
         assert exc_info.value.status_code == 502
         assert exc_info.value.detail == "Too many cover art redirects"
+
+
+class TestDownloadCoverArtTimeout:
+    @respx.mock
+    async def test_returns_504_when_download_exceeds_absolute_timeout(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(cover_lib, "DOWNLOAD_TIMEOUT", 0.05)
+
+        async def slow_response(request):
+            await asyncio.sleep(0.2)
+            return httpx.Response(200, content=b"\xff\xd8\xffdata")
+
+        respx.get("https://coverartarchive.org/slow.jpg").mock(
+            side_effect=slow_response
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await download_cover_art("https://coverartarchive.org/slow.jpg")
+
+        assert exc_info.value.status_code == 504
+        assert exc_info.value.detail == "Cover art download timed out"
 
 
 class TestSearchCoverArtCandidates:

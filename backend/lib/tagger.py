@@ -4,13 +4,18 @@ import os
 import re
 import unicodedata
 
+from fastapi import HTTPException
 from mutagen import MutagenError
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, UFID, USLT
 from mutagen.mp3 import MP3
 from mutagen.oggopus import OggOpus
 
-from lib.cover_art import get_image_mime
+from lib.cover_art import (
+    download_cover_art,
+    get_image_mime,
+    search_cover_art_candidates,
+)
 from lib.models.library import AudioTags
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
 from lib.utils import as_list
@@ -22,6 +27,7 @@ LRC_TIMESTAMP = re.compile(r"(?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*)+")
 LRC_LINE_TIMESTAMP = re.compile(r"^\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]")
 MUSICBRAINZ_UFID_OWNER = "http://musicbrainz.org"
 SUPPORTED_EXTENSIONS = (".flac", ".mp3", ".opus")
+MAX_COVER_ART_ATTEMPTS = 3
 VORBIS_FRAMES = {
     "title": "TITLE",
     "artist": "ARTIST",
@@ -469,6 +475,97 @@ def remove_cover_art(file_path: str) -> None:
     logger.info(f"Removed cover art: {file_path}")
 
 
+async def carry_over_metadata(
+    source_path: str,
+    target_path: str,
+    *,
+    artist_name: str,
+    album_name: str,
+) -> None:
+    """Copy curated tags and cover art from source onto target.
+
+    Source tags win where non-empty; source cover art is copied only when the
+    target has none, then cover art is fetched if still missing.
+
+    Raises:
+        ValueError: If either file's tags cannot be read.
+        MutagenError, OSError: If the target cannot be written.
+    """
+
+    original = read_audio_tags(source_path)
+    original_cover = read_cover_art(source_path)
+    target = read_audio_tags(target_path)
+
+    if original is None or target is None:
+        raise ValueError("Unable to read tags for metadata carry-over")
+
+    original_tags, _ = original
+    target_tags, _ = target
+    merged = AudioTags(
+        title=original_tags.title or target_tags.title,
+        artist=original_tags.artist or target_tags.artist,
+        album=original_tags.album or target_tags.album,
+        date=original_tags.date or target_tags.date,
+        genres=original_tags.genres or target_tags.genres,
+        lyrics=original_tags.lyrics or target_tags.lyrics,
+        musicbrainz_id=original_tags.musicbrainz_id or target_tags.musicbrainz_id,
+    )
+
+    write_audio_tags(target_path, merged)
+
+    if read_cover_art(target_path) is None and original_cover:
+        write_cover_art(target_path, *original_cover)
+
+    await ensure_cover_art(
+        target_path,
+        artist_name=merged.artist or artist_name,
+        album_name=merged.album or album_name,
+        musicbrainz_id=merged.musicbrainz_id,
+    )
+
+
+async def ensure_cover_art(
+    file_path: str,
+    *,
+    artist_name: str,
+    album_name: str,
+    musicbrainz_id: str,
+) -> bool:
+    """Embed cover art if the file has none, returning whether art is present."""
+
+    try:
+        if read_cover_art(file_path) is not None:
+            return True
+
+        if not artist_name and not musicbrainz_id:
+            logger.warning(
+                f"Cannot search cover art without artist or MBID: {file_path}"
+            )
+            return False
+
+        candidates = await search_cover_art_candidates(
+            artist_name=artist_name,
+            album_name=album_name,
+            musicbrainz_id=musicbrainz_id,
+        )
+
+        for candidate in candidates[:MAX_COVER_ART_ATTEMPTS]:
+            try:
+                data, mime = await download_cover_art(candidate.url)
+                write_cover_art(file_path, data, mime)
+            except (HTTPException, MutagenError, OSError, ValueError) as e:
+                logger.debug(f"Failed to embed cover art from {candidate.url}: {e}")
+                continue
+
+            logger.info(f"Embedded cover art: {file_path}")
+            return True
+
+        return False
+    except Exception:
+        logger.exception(f"Unexpected error ensuring cover art: {file_path}")
+        return False
+
+
 async def tag_audio_file(
     file_path: str,
     artist_name: str,
@@ -476,9 +573,10 @@ async def tag_audio_file(
     album_name: str,
     year: str,
     genres: list[str],
+    musicbrainz_id: str,
     duration: int = 0,
 ) -> bool:
-    """Write metadata to a freshly downloaded file, fetching lyrics if it has none."""
+    """Write metadata to a freshly downloaded file, fetching missing lyrics and art."""
 
     existing = read_audio_tags(file_path)
 
@@ -498,20 +596,27 @@ async def tag_audio_file(
         )
         lyrics = provider.select_lyrics(candidates=candidates, duration=duration)
 
+    tags = AudioTags(
+        title=track_name or current.title,
+        artist=artist_name or current.artist,
+        album=album_name or current.album or track_name,
+        date=year or current.date,
+        genres=genres or current.genres,
+        lyrics=lyrics,
+        musicbrainz_id=current.musicbrainz_id or musicbrainz_id,
+    )
+
     try:
-        write_audio_tags(
-            file_path=file_path,
-            tags=AudioTags(
-                title=track_name or current.title,
-                artist=artist_name or current.artist,
-                album=album_name or current.album or track_name,
-                date=year or current.date,
-                genres=genres or current.genres,
-                lyrics=lyrics,
-                musicbrainz_id=current.musicbrainz_id,
-            ),
-        )
+        write_audio_tags(file_path=file_path, tags=tags)
     except MutagenError, OSError, ValueError:
         logger.error(f"Failed to tag: {file_path}")
         return False
+
+    await ensure_cover_art(
+        file_path,
+        artist_name=tags.artist,
+        album_name=tags.album,
+        musicbrainz_id=tags.musicbrainz_id,
+    )
+
     return True

@@ -1,9 +1,11 @@
+import glob
 import logging
 import os
 import uuid
 from pathlib import Path
 
 from fastapi import HTTPException, status
+from mutagen import MutagenError
 
 from db.download_session import get_download_session_by_id, update_download_session
 from db.models.download_session import DownloadSession, DownloadSessionStatus
@@ -17,11 +19,12 @@ from lib.models.provider import ProviderTrack
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.providers.playlist.base import MusicPlaylistProvider
 from lib.slskd import download_track_slskd
-from lib.tagger import tag_audio_file
+from lib.tagger import carry_over_metadata, tag_audio_file
 from lib.track import find_track
 from lib.utils import (
     LOSSLESS_EXTENSIONS,
     format_exception,
+    get_download_path,
     get_existing_track_path,
     get_now,
     is_track_exists_in_path,
@@ -30,6 +33,10 @@ from lib.utils import (
 from lib.youtube import download_track_youtube
 
 logger = logging.getLogger(__name__)
+
+
+class LosslessUpgradeError(Exception):
+    """Raised when a lossless upgrade cannot safely replace the original file."""
 
 
 async def download_missing_tracks(
@@ -109,6 +116,7 @@ async def download_missing_tracks(
                     year=song.year,
                     genres=mb_track.genres if mb_track else [],
                     duration=duration,
+                    musicbrainz_id=mb_track.id if mb_track else "",
                 )
             logger.info(f"{formatted_name}: DOWNLOADED")
         else:
@@ -128,7 +136,8 @@ async def upgrade_track(
 ) -> bool:
     """Attempt to upgrade a single track to FLAC via slskd.
 
-    The existing file is only removed after the lossless download succeeds.
+    The existing file is only removed after the lossless download succeeds and
+    its tags and cover art have been carried over.
     """
 
     if not is_slskd_configured():
@@ -148,6 +157,47 @@ async def upgrade_track(
     if not is_success:
         logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED, keeping original file")
         return False
+
+    download_path = get_download_path(artist_name, track_name, album_name)
+    flac_path = f"{download_path}.flac"
+
+    if not os.path.exists(flac_path):
+        matches = glob.glob(f"{glob.escape(download_path)}.*")
+        flac_path = next(
+            (
+                path
+                for path in matches
+                if Path(path).suffix.lower() in LOSSLESS_EXTENSIONS
+            ),
+            "",
+        )
+
+    if not flac_path:
+        raise LosslessUpgradeError(
+            "Lossless download finished but the FLAC file could not be located; original file kept"
+        )
+
+    try:
+        await carry_over_metadata(
+            existing_path, flac_path, artist_name=artist_name, album_name=album_name
+        )
+    except (MutagenError, OSError, ValueError) as e:
+        logger.warning(
+            f"{formatted_name}: Failed to carry over metadata to {flac_path}: {e}"
+        )
+        try:
+            os.remove(flac_path)
+        except OSError as remove_error:
+            logger.warning(
+                f"{formatted_name}: Failed to remove untagged FLAC: {remove_error}"
+            )
+            raise LosslessUpgradeError(
+                "Downloaded FLAC could not be tagged and could not be removed; original file kept"
+            ) from remove_error
+
+        raise LosslessUpgradeError(
+            "Downloaded FLAC could not be tagged and was removed; original file kept"
+        ) from e
 
     if Path(existing_path).suffix.lower() not in LOSSLESS_EXTENSIONS:
         try:
@@ -200,13 +250,19 @@ async def upgrade_non_lossless_tracks(
         if not existing_path:
             continue
 
-        is_success = await upgrade_track(
-            artist_name=artist_name,
-            track_name=track_name,
-            album_name=album_name,
-            duration=duration,
-            existing_path=existing_path,
-        )
+        try:
+            is_success = await upgrade_track(
+                artist_name=artist_name,
+                track_name=track_name,
+                album_name=album_name,
+                duration=duration,
+                existing_path=existing_path,
+            )
+        except LosslessUpgradeError as e:
+            logger.warning(
+                f"Failed to upgrade {artist_name} - {album_name}: {track_name}: {e}"
+            )
+            continue
 
         if is_success:
             upgraded.append(track)
@@ -322,6 +378,12 @@ async def upgrade_track_task(
 
             upgrade_session.finished_at = get_now()
 
+        except LosslessUpgradeError as e:
+            logger.warning(f"Upgrade session failed: {e}")
+            if upgrade_session:
+                upgrade_session.status = UpgradeSessionStatus.failed
+                upgrade_session.finished_at = get_now()
+                upgrade_session.error_message = str(e)
         except Exception as e:
             logger.exception("Upgrade session failed")
             if upgrade_session:

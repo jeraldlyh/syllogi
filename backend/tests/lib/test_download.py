@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
 from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
@@ -9,6 +10,7 @@ from db.upgrade_session import (
     get_upgrade_session_by_id,
 )
 from lib.download import (
+    LosslessUpgradeError,
     download_missing_tracks,
     upgrade_non_lossless_tracks,
     upgrade_track,
@@ -87,6 +89,9 @@ def _patch_upgrade_mocks(**overrides):
         "get_existing_track_path": MagicMock(return_value="/music/Test Track.mp3"),
         "os.remove": MagicMock(),
         "download_track_slskd": AsyncMock(return_value=True),
+        "get_download_path": MagicMock(return_value="/music/Test Track"),
+        "os.path.exists": MagicMock(return_value=True),
+        "carry_over_metadata": AsyncMock(),
     }
     defaults.update(overrides)
 
@@ -122,6 +127,7 @@ class TestDownloadMissingTracks:
         existing_path = "/music/Test Artist/Test Album/Test Track.mp3"
 
         mb_track = MagicMock()
+        mb_track.id = "recording-mbid"
         mb_track.track_name = "MB Track"
         mb_track.album_name = "MB Album"
         mb_track.genres = ["Rock"]
@@ -153,6 +159,7 @@ class TestDownloadMissingTracks:
             year="2024",
             genres=["Rock"],
             duration=300,
+            musicbrainz_id="recording-mbid",
         )
 
     async def test_falls_back_to_youtube_when_slskd_fails(self):
@@ -297,6 +304,17 @@ class TestUpgradeNonLosslessTracks:
             lossless_only=True,
         )
 
+    async def test_continues_past_track_with_lossless_upgrade_error(self):
+        failing = _make_provider_track(track_name="Failing Track")
+        succeeding = _make_provider_track(track_name="Succeeding Track")
+        upgrade = AsyncMock(side_effect=[LosslessUpgradeError("bad FLAC"), True])
+
+        with _patch_upgrade_mocks(upgrade_track=upgrade):
+            upgraded = await upgrade_non_lossless_tracks(tracks=[failing, succeeding])
+
+        assert upgraded == [succeeding]
+        assert upgrade.await_count == 2
+
 
 class TestUpgradeTrack:
     async def test_returns_false_when_slskd_not_configured(self):
@@ -333,7 +351,117 @@ class TestUpgradeTrack:
             duration=300,
             lossless_only=True,
         )
+        mocks["carry_over_metadata"].assert_awaited_once_with(
+            "/music/Test Track.mp3",
+            "/music/Test Track.flac",
+            artist_name="Test Artist",
+            album_name="Test Album",
+        )
         mocks["os.remove"].assert_called_once_with("/music/Test Track.mp3")
+
+    async def test_removes_flac_and_keeps_original_when_carry_over_fails(self):
+        existing_path = "/music/Test Track.mp3"
+        flac_path = "/music/Test Track.flac"
+
+        with (
+            _patch_upgrade_mocks(
+                carry_over_metadata=AsyncMock(side_effect=OSError("corrupt"))
+            ) as mocks,
+            pytest.raises(
+                LosslessUpgradeError,
+                match="Downloaded FLAC could not be tagged and was removed; original file kept",
+            ),
+        ):
+            await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path=existing_path,
+            )
+
+        mocks["carry_over_metadata"].assert_awaited_once()
+        mocks["os.remove"].assert_called_once_with(flac_path)
+
+    async def test_raises_even_when_untagged_flac_removal_fails(self):
+        existing_path = "/music/Test Track.mp3"
+        flac_path = "/music/Test Track.flac"
+
+        with (
+            _patch_upgrade_mocks(
+                carry_over_metadata=AsyncMock(side_effect=OSError("corrupt")),
+                **{"os.remove": MagicMock(side_effect=OSError("busy"))},
+            ) as mocks,
+            pytest.raises(
+                LosslessUpgradeError,
+                match="Downloaded FLAC could not be tagged and could not be removed; original file kept",
+            ),
+        ):
+            await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path=existing_path,
+            )
+
+        mocks["os.remove"].assert_called_once_with(flac_path)
+
+    async def test_raises_when_flac_is_missing(self):
+        existing_path = "/music/Test Track.mp3"
+
+        with (
+            _patch_upgrade_mocks(
+                get_download_path=MagicMock(return_value="/music/Missing"),
+                **{
+                    "os.path.exists": MagicMock(return_value=False),
+                    "glob.glob": MagicMock(return_value=[]),
+                },
+            ) as mocks,
+            pytest.raises(
+                LosslessUpgradeError,
+                match="Lossless download finished but the FLAC file could not be located; original file kept",
+            ),
+        ):
+            await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path=existing_path,
+            )
+
+        mocks["carry_over_metadata"].assert_not_awaited()
+        mocks["os.remove"].assert_not_called()
+
+    async def test_glob_fallback_picks_uppercase_flac(self):
+        existing_path = "/music/Track.mp3"
+
+        with _patch_upgrade_mocks(
+            get_download_path=MagicMock(return_value="/music/Track"),
+            **{
+                "os.path.exists": MagicMock(return_value=False),
+                "glob.glob": MagicMock(
+                    return_value=["/music/Track.FLAC", "/music/Track.mp3"]
+                ),
+            },
+        ) as mocks:
+            result = await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path=existing_path,
+            )
+
+        assert result is True
+        mocks["carry_over_metadata"].assert_awaited_once_with(
+            existing_path,
+            "/music/Track.FLAC",
+            artist_name="Test Artist",
+            album_name="Test Album",
+        )
+        mocks["os.remove"].assert_called_once_with(existing_path)
 
     async def test_keeps_existing_file_when_download_fails(self):
         with _patch_upgrade_mocks(
@@ -510,6 +638,39 @@ class TestUpgradeTrackTask:
         assert result.finished_at is not None
         assert result.error_message is not None
         assert "boom" in result.error_message
+        upgrade.assert_awaited_once()
+        provider.rescan_library.assert_not_awaited()
+        sweep.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Lossless download finished but the FLAC file could not be located; original file kept",
+            "Downloaded FLAC could not be tagged and was removed; original file kept",
+        ],
+    )
+    async def test_marks_failed_with_clean_message_on_lossless_upgrade_error(
+        self, message
+    ):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            upgrade_error=LosslessUpgradeError(message),
+        ) as (session, upgrade, provider, sweep):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.failed
+        assert result.finished_at is not None
+        assert result.error_message == message
         upgrade.assert_awaited_once()
         provider.rescan_library.assert_not_awaited()
         sweep.assert_not_called()

@@ -627,6 +627,7 @@ def _get_library_cover_art(
         413: {"description": "Cover art image exceeds the 10 MB limit"},
         422: {"description": "Unable to write the cover art to the file"},
         502: {"description": "Upstream cover art download failed"},
+        504: {"description": "Cover art download timed out"},
     },
 )
 async def _update_library_cover_art(
