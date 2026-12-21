@@ -179,6 +179,65 @@ class DeezerMetadataProvider(MetadataProvider):
             return []
 
     @cached_method(ttl=86400)
+    async def search_albums(
+        self,
+        *,
+        artist_name: str,
+        album_name: str = "",
+        limit: int = 6,
+    ) -> list[dict[str, str]]:
+        """Search Deezer for albums matching an artist and album name."""
+
+        query = " ".join(term for term in (artist_name, album_name) if term).strip()
+
+        if not query:
+            return []
+
+        try:
+            result = await self._http(
+                "/search/album", params={"q": query, "limit": limit}
+            )
+
+            if not result or not result.get("data"):
+                return []
+
+            albums: list[dict[str, str]] = []
+
+            for album in result["data"]:
+                url = (
+                    album.get("cover_xl")
+                    or album.get("cover_big")
+                    or album.get("cover_medium")
+                    or ""
+                )
+                thumbnail_url = (
+                    album.get("cover_medium") or album.get("cover_big") or url
+                )
+
+                if not url:
+                    continue
+
+                albums.append(
+                    {
+                        "url": url,
+                        "thumbnail_url": thumbnail_url,
+                        "title": album.get("title", ""),
+                        "artist_name": album.get("artist", {}).get("name")
+                        or artist_name,
+                    }
+                )
+
+                if len(albums) >= limit:
+                    break
+
+            return albums
+        except httpx.HTTPError as e:
+            logger.warning(
+                f"Failed to search Deezer albums for '{artist_name} - {album_name}': {e}"
+            )
+            return []
+
+    @cached_method(ttl=86400)
     async def get_album_info(
         self,
         *,

@@ -385,6 +385,7 @@ class MusicBrainzMetadataProvider(MetadataProvider):
             album_name=release_group.get("title", ""),
             genres=[genre.get("name") for genre in track.get("genres", [])],
             image_url="",
+            id=track.get("id", ""),
         )
 
     @cached_method(ttl=604800)
@@ -462,6 +463,93 @@ class MusicBrainzMetadataProvider(MetadataProvider):
                 )
             )
         return matches
+
+    @cached_method(ttl=604800)
+    async def get_recording_releases(
+        self,
+        recording_id: str,
+        limit: int = 6,
+    ) -> list[dict[str, str]]:
+        """Fetch the releases a recording appears on, deduplicated and capped."""
+
+        result = await self._http(
+            f"/recording/{recording_id}",
+            params={"inc": "releases"},
+        )
+
+        if not result:
+            return []
+
+        releases: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        for release in result.get("releases") or []:
+            release_id = release.get("id") or ""
+
+            if not release_id or release_id in seen:
+                continue
+
+            seen.add(release_id)
+            artist_credits = release.get("artist-credit") or []
+            artist_name = " & ".join(
+                credit.get("name", "")
+                for credit in artist_credits
+                if credit.get("name")
+            )
+            releases.append(
+                {
+                    "id": release_id,
+                    "title": release.get("title", ""),
+                    "artist_name": artist_name,
+                }
+            )
+
+            if len(releases) >= limit:
+                break
+
+        return releases
+
+    @cached_method(ttl=604800)
+    async def search_release_groups(
+        self,
+        *,
+        artist_name: str,
+        album_name: str = "",
+        limit: int = 6,
+    ) -> list[ArtistAlbum]:
+        """Search MusicBrainz release groups by artist and album name."""
+
+        clauses = []
+
+        if album_name:
+            clauses.append(f'release-group:"{self._escape_lucene(album_name)}"')
+        if artist_name:
+            clauses.append(f'artist:"{self._escape_lucene(artist_name)}"')
+
+        if not clauses:
+            return []
+
+        result = await self._http(
+            "/release-group",
+            params={"query": " AND ".join(clauses), "limit": limit},
+        )
+
+        if not result:
+            return []
+
+        albums: list[ArtistAlbum] = []
+        seen: set[str] = set()
+
+        for album in _convert_release_groups_to_albums(result):
+            if not album.id or album.id in seen:
+                continue
+            seen.add(album.id)
+            albums.append(album)
+
+            if len(albums) >= limit:
+                break
+
+        return albums
 
     @cached_method(ttl=604800)
     async def get_artist_info(
