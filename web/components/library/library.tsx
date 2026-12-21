@@ -35,6 +35,7 @@ import { LibraryEditor } from "./library-editor";
 import { LibraryEmptyFolders } from "./library-empty-folders";
 import { LibraryPagination } from "./library-pagination";
 import { LibraryRow } from "./library-row";
+import { LibraryUpgrades } from "./library-upgrades";
 
 const ALL = "all";
 
@@ -469,6 +470,7 @@ export const Library = () => {
         </CardHeader>
         <CardContent>{renderContent()}</CardContent>
       </Card>
+      <LibraryUpgrades />
       <LibraryEditor
         path={openPath}
         onClose={() => setOpenPath(null)}

@@ -16,6 +16,7 @@ import {
   TagSource,
 } from "@/hooks/useLibrary";
 import { useSlskdHealth } from "@/hooks/useSlskdHealth";
+import { UPGRADE_SESSIONS_KEY } from "@/hooks/useUpgradeSessions";
 import { api } from "@/lib/api";
 import { formatClock, formatSize, removeFileExtension } from "@/lib/utils";
 import {
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { mutate } from "swr";
 import { CoverArtPanel } from "./cover-art-panel";
 import { LyricsPanel } from "./lyrics-panel";
 import { RecordingPanel } from "./recording-panel";
@@ -293,6 +295,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
       }
 
       setIsUpgradeRequested(true);
+      mutate(UPGRADE_SESSIONS_KEY);
       toast.success("Upgrade started", {
         description: `Searching Soulseek for a FLAC of ${detail.filename}. The original is replaced only once the download finishes.`,
       });
