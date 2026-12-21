@@ -1,5 +1,6 @@
-import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
+import { TrackFormatBadge } from "@/components/common/track-format-badge";
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -10,41 +11,106 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  UpgradeSession,
-  useUpgradeSessions,
-} from "@/hooks/useUpgradeSessions";
+import { LibraryFormat } from "@/hooks/useLibrary";
+import { UpgradeSession, useUpgradeSessions } from "@/hooks/useUpgradeSessions";
 import { cn, formatDateTime } from "@/lib/utils";
-import { ArrowUpCircle } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpCircle,
+  CircleCheck,
+  CircleX,
+  Clock,
+  Loader2,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
 
-const UpgradeStatusBadge = ({
-  status,
-}: {
-  status: UpgradeSession["status"];
-}) => {
-  const labels: Record<UpgradeSession["status"], string> = {
-    pending: "Pending",
-    downloading: "Downloading",
-    completed: "Completed",
-    failed: "Failed",
+const getSourceFormat = (
+  path: string,
+): { format: LibraryFormat | null; label: string } => {
+  const extension = path.match(/\.([^./]+)$/)?.[1]?.toLowerCase() ?? "";
+  const format =
+    extension === "mp3" || extension === "opus" || extension === "flac"
+      ? extension
+      : null;
+
+  return { format, label: extension.toUpperCase() || "?" };
+};
+
+const getTargetBadgeClass = (
+  status: UpgradeSession["status"],
+): string | undefined => {
+  if (status === "pending" || status === "downloading") {
+    return "opacity-50 border-dashed";
+  }
+
+  if (status === "failed") {
+    return "opacity-40 line-through";
+  }
+
+  return undefined;
+};
+
+const getUpgradeOutcome = (
+  upgrade: UpgradeSession,
+): {
+  icon: LucideIcon;
+  iconClass: string;
+  label: string;
+  detail: string | null;
+  spin?: boolean;
+} => {
+  if (upgrade.status === "pending") {
+    return {
+      icon: Clock,
+      iconClass: "text-muted-foreground",
+      label: "Queued",
+      detail: null,
+    };
+  }
+
+  if (upgrade.status === "downloading") {
+    return {
+      icon: Loader2,
+      iconClass: "text-amber-400",
+      label: "Finding a FLAC",
+      detail: null,
+      spin: true,
+    };
+  }
+
+  if (upgrade.status === "failed") {
+    return {
+      icon: CircleX,
+      iconClass: "text-red-400",
+      label: "Not upgraded",
+      detail: upgrade.error_message,
+    };
+  }
+
+  const restored = upgrade.restored_playlists;
+  const restoredLabel =
+    restored > 0
+      ? `Restored in ${restored} ${restored === 1 ? "playlist" : "playlists"}`
+      : null;
+
+  if (upgrade.error_message) {
+    return {
+      icon: TriangleAlert,
+      iconClass: "text-amber-400",
+      label: "Upgraded",
+      detail: restoredLabel
+        ? `${restoredLabel}. ${upgrade.error_message}`
+        : upgrade.error_message,
+    };
+  }
+
+  return {
+    icon: CircleCheck,
+    iconClass: "text-emerald-400",
+    label: "Upgraded",
+    detail: restoredLabel,
   };
-
-  return (
-    <Badge
-      variant="outline"
-      className={cn({
-        "border-emerald-500/30 bg-emerald-500/10 text-emerald-400":
-          status === "completed",
-        "border-amber-500/30 bg-amber-500/10 text-amber-400 animate-pulse":
-          status === "downloading",
-        "border-red-500/30 bg-red-500/10 text-red-400": status === "failed",
-        "border-muted/30 bg-muted/10 text-muted-foreground":
-          status === "pending",
-      })}
-    >
-      {labels[status]}
-    </Badge>
-  );
 };
 
 export const LibraryUpgrades = () => {
@@ -70,12 +136,7 @@ export const LibraryUpgrades = () => {
       return (
         <div className="flex flex-col items-center justify-center gap-2 py-8">
           <ArrowUpCircle className="size-8 text-muted-foreground/40" />
-          <Text
-            variant="sm"
-            muted
-            className="italic"
-            value="No upgrades yet"
-          />
+          <Text variant="sm" muted className="italic" value="No upgrades yet" />
         </div>
       );
     }
@@ -93,76 +154,97 @@ export const LibraryUpgrades = () => {
           <TableHeader>
             <TableRow className="hover:bg-transparent text-xs text-muted-foreground">
               <TableHead className="w-full">Track</TableHead>
-              <TableHead className="whitespace-nowrap">Artist</TableHead>
-              <TableHead className="w-px whitespace-nowrap">Status</TableHead>
               <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
-                Started
+                Upgrade
               </TableHead>
+              <TableHead className="w-px">Outcome</TableHead>
               <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
-                Finished
+                When
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {sortedUpgrades.map((upgrade) => (
-              <TableRow key={upgrade.id}>
-                <TableCell className="max-w-0 w-full">
-                  <Text
-                    variant="sm"
-                    className="truncate font-medium"
-                    value={upgrade.track_name}
-                  />
-                  <Text
-                    disableViewport
-                    mono
-                    muted
-                    className="truncate"
-                    value={upgrade.path}
-                  />
-                  {upgrade.status === "completed" &&
-                    upgrade.restored_playlists > 0 && (
+            {sortedUpgrades.map((upgrade) => {
+              const source = getSourceFormat(upgrade.path);
+              const outcome = getUpgradeOutcome(upgrade);
+              const OutcomeIcon = outcome.icon;
+              const finishedAt = upgrade.finished_at;
+              const whenTitle = finishedAt
+                ? `Started ${formatDateTime(upgrade.started_at)}, finished ${formatDateTime(finishedAt)}`
+                : `Started ${formatDateTime(upgrade.started_at)}`;
+
+              return (
+                <TableRow key={upgrade.id}>
+                  <TableCell className="max-w-0 w-full align-top">
+                    <Text
+                      variant="sm"
+                      title={upgrade.path}
+                      className="truncate font-medium"
+                      value={upgrade.track_name}
+                    />
+                    <Text
+                      disableViewport
+                      muted
+                      className="truncate"
+                      value={upgrade.artist_name}
+                    />
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell w-px whitespace-nowrap align-top">
+                    <div className="flex items-center gap-1.5">
+                      {source.format ? (
+                        <TrackFormatBadge format={source.format} />
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="font-mono uppercase tracking-wider border-muted/30 bg-muted/10 text-muted-foreground"
+                        >
+                          {source.label}
+                        </Badge>
+                      )}
+                      <ArrowRight
+                        aria-hidden
+                        className="h-3 w-3 text-muted-foreground"
+                      />
+                      <span className="sr-only">to</span>
+                      <TrackFormatBadge
+                        format="flac"
+                        className={getTargetBadgeClass(upgrade.status)}
+                      />
+                    </div>
+                  </TableCell>
+                  <TableCell className="min-w-[12rem] max-w-[18rem] align-top">
+                    <div className="flex items-center gap-1.5">
+                      <OutcomeIcon
+                        aria-hidden
+                        className={cn(
+                          "h-3.5 w-3.5 shrink-0",
+                          outcome.iconClass,
+                          outcome.spin && "motion-safe:animate-spin",
+                        )}
+                      />
+                      <Text disableViewport value={outcome.label} />
+                    </div>
+                    {outcome.detail && (
                       <Text
                         disableViewport
-                        variant="sm"
                         muted
-                        className="truncate"
-                        value={`Restored to ${upgrade.restored_playlists} ${upgrade.restored_playlists === 1 ? "playlist" : "playlists"}`}
+                        title={outcome.detail}
+                        className="line-clamp-2 pl-5 mt-0.5"
+                        value={outcome.detail}
                       />
                     )}
-                  {upgrade.status === "completed" && upgrade.error_message && (
-                    <p
-                      className="mt-1 text-xs text-amber-400/80 line-clamp-2"
-                      title={upgrade.error_message}
-                    >
-                      {upgrade.error_message}
-                    </p>
-                  )}
-                  {upgrade.status === "failed" && upgrade.error_message && (
-                    <p
-                      className="mt-1 text-xs text-red-400/80 line-clamp-2"
-                      title={upgrade.error_message}
-                    >
-                      {upgrade.error_message}
-                    </p>
-                  )}
-                </TableCell>
-                <TableCell className="max-w-[10rem]">
-                  <Text
-                    className="text-muted-foreground truncate"
-                    value={upgrade.artist_name}
-                  />
-                </TableCell>
-                <TableCell className="w-px whitespace-nowrap">
-                  <UpgradeStatusBadge status={upgrade.status} />
-                </TableCell>
-                <TableCell className="hidden sm:table-cell w-px whitespace-nowrap">
-                  <Text muted value={formatDateTime(upgrade.started_at)} />
-                </TableCell>
-                <TableCell className="hidden sm:table-cell w-px whitespace-nowrap">
-                  <Text muted value={formatDateTime(upgrade.finished_at)} />
-                </TableCell>
-              </TableRow>
-            ))}
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell w-px whitespace-nowrap align-top">
+                    <Text
+                      disableViewport
+                      muted
+                      title={whenTitle}
+                      value={formatDateTime(finishedAt ?? upgrade.started_at)}
+                    />
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </div>
