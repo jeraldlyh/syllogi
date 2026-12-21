@@ -1,11 +1,15 @@
+import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
+from sqlmodel import Session
 from starlette.background import BackgroundTasks
 
 from db.models.library import LibraryTrack
+from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
+from db.upgrade_session import create_upgrade_session, get_upgrade_session_by_id
 from routes import library as library_routes
 from routes.library import UpgradeTrackRequest
 
@@ -32,14 +36,11 @@ def _patch_upgrade_route(
     readable: bool = True,
     file_path: Path | None = None,
     slskd_configured: bool = True,
-    upgrade_result: bool = True,
 ):
     file_path = file_path or Path("/downloads/Artist/Album/Track.mp3")
     track = track or _make_library_track()
-    upgrade = AsyncMock(return_value=upgrade_result)
+    task = AsyncMock()
     provider = MagicMock()
-    provider.rescan_library = AsyncMock()
-    sweep = MagicMock()
 
     monkeypatch.setattr(
         library_routes, "resolve_library_path", MagicMock(return_value=file_path)
@@ -52,13 +53,12 @@ def _patch_upgrade_route(
     monkeypatch.setattr(
         library_routes, "is_slskd_configured", MagicMock(return_value=slskd_configured)
     )
-    monkeypatch.setattr(library_routes, "upgrade_track", upgrade)
+    monkeypatch.setattr(library_routes, "upgrade_track_task", task)
     monkeypatch.setattr(
         library_routes, "get_provider", MagicMock(return_value=provider)
     )
-    monkeypatch.setattr(library_routes, "trigger_library_sweep", sweep)
 
-    return upgrade, provider, sweep
+    return task, provider
 
 
 class TestUpgradeLibraryTrack:
@@ -67,7 +67,7 @@ class TestUpgradeLibraryTrack:
         [("flac", ".flac"), ("mp3", ".flac")],
     )
     async def test_rejects_already_lossless_track(
-        self, monkeypatch, file_format, suffix
+        self, monkeypatch, session: Session, file_format, suffix
     ):
         track = _make_library_track(format=file_format)
         _patch_upgrade_route(
@@ -78,6 +78,7 @@ class TestUpgradeLibraryTrack:
 
         with pytest.raises(HTTPException) as exc_info:
             library_routes._upgrade_library_track(
+                session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.flac"),
                 background_tasks=BackgroundTasks(),
             )
@@ -86,12 +87,15 @@ class TestUpgradeLibraryTrack:
         assert exc_info.value.detail == "Track is already lossless"
 
     @pytest.mark.parametrize("missing", ["artist", "title"])
-    async def test_rejects_track_missing_tags(self, monkeypatch, missing):
+    async def test_rejects_track_missing_tags(
+        self, monkeypatch, session: Session, missing
+    ):
         track = _make_library_track(**{missing: ""})
         _patch_upgrade_route(monkeypatch, track=track)
 
         with pytest.raises(HTTPException) as exc_info:
             library_routes._upgrade_library_track(
+                session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
                 background_tasks=BackgroundTasks(),
             )
@@ -102,11 +106,14 @@ class TestUpgradeLibraryTrack:
             == "Track needs artist and title tags to search for an upgrade"
         )
 
-    async def test_rejects_when_slskd_not_configured(self, monkeypatch):
+    async def test_rejects_when_slskd_not_configured(
+        self, monkeypatch, session: Session
+    ):
         _patch_upgrade_route(monkeypatch, slskd_configured=False)
 
         with pytest.raises(HTTPException) as exc_info:
             library_routes._upgrade_library_track(
+                session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
                 background_tasks=BackgroundTasks(),
             )
@@ -114,54 +121,122 @@ class TestUpgradeLibraryTrack:
         assert exc_info.value.status_code == 400
         assert exc_info.value.detail == "slskd is not configured"
 
-    async def test_rejects_unreadable_track(self, monkeypatch):
+    async def test_rejects_unreadable_track(self, monkeypatch, session: Session):
         _patch_upgrade_route(monkeypatch, readable=False)
 
         with pytest.raises(HTTPException) as exc_info:
             library_routes._upgrade_library_track(
+                session=session,
                 item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
                 background_tasks=BackgroundTasks(),
             )
 
         assert exc_info.value.status_code == 422
 
-    async def test_schedules_upgrade_job(self, monkeypatch):
+    async def test_schedules_upgrade_job(self, monkeypatch, session: Session):
         track = _make_library_track()
-        upgrade, provider, sweep = _patch_upgrade_route(monkeypatch, track=track)
+        task, provider = _patch_upgrade_route(monkeypatch, track=track)
         background_tasks = BackgroundTasks()
 
         response = library_routes._upgrade_library_track(
+            session=session,
             item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
             background_tasks=background_tasks,
         )
 
-        assert response == {"started": True, "path": "Artist/Album/Track.mp3"}
-        upgrade.assert_not_awaited()
+        assert response["status"] == "pending"
+        assert response["path"] == "Artist/Album/Track.mp3"
+        assert response["artist_name"] == "Artist"
+        assert response["track_name"] == "Track"
+        assert response["album_name"] == "Album"
+        session_id = uuid.UUID(response["id"])
+        stored = get_upgrade_session_by_id(session, session_id)
+        assert stored is not None
+        assert stored.status == UpgradeSessionStatus.pending
+        task.assert_not_awaited()
 
         await background_tasks()
 
-        upgrade.assert_awaited_once_with(
-            artist_name="Artist",
-            track_name="Track",
-            album_name="Album",
-            duration=200,
+        task.assert_awaited_once_with(
+            provider=provider,
+            upgrade_session_id=session_id,
             existing_path="/downloads/Artist/Album/Track.mp3",
+            duration=200,
         )
-        provider.rescan_library.assert_awaited_once()
-        sweep.assert_called_once_with(force=True)
 
-    async def test_failed_upgrade_does_not_rescan_or_sweep(self, monkeypatch):
-        upgrade, provider, sweep = _patch_upgrade_route(
-            monkeypatch, upgrade_result=False
+    async def test_second_request_returns_existing_active_session(
+        self, monkeypatch, session: Session
+    ):
+        task, _provider = _patch_upgrade_route(monkeypatch)
+        item = UpgradeTrackRequest(path="Artist/Album/Track.mp3")
+
+        first = library_routes._upgrade_library_track(
+            session=session,
+            item=item,
+            background_tasks=BackgroundTasks(),
         )
-        background_tasks = BackgroundTasks()
-
-        library_routes._upgrade_library_track(
-            item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
-            background_tasks=background_tasks,
+        second_tasks = BackgroundTasks()
+        second = library_routes._upgrade_library_track(
+            session=session,
+            item=item,
+            background_tasks=second_tasks,
         )
-        await background_tasks()
 
-        upgrade.assert_awaited_once()
-        provider.rescan_library.assert_not_awaited()
-        sweep.assert_not_called()
+        assert second["id"] == first["id"]
+        assert len(second_tasks.tasks) == 0
+        assert len(library_routes._get_upgrade_sessions(session=session)) == 1
+        task.assert_not_awaited()
+
+
+def _create_session(session: Session, **overrides) -> UpgradeSession:
+    defaults = {
+        "path": "Artist/Album/Track.mp3",
+        "artist_name": "Artist",
+        "track_name": "Track",
+        "album_name": "Album",
+        "status": UpgradeSessionStatus.pending,
+    }
+    defaults.update(overrides)
+    return create_upgrade_session(session, UpgradeSession(**defaults))
+
+
+class TestGetUpgradeSessions:
+    def test_lists_recent_sessions(self, session: Session):
+        first = _create_session(session, path="Artist/Album/First.mp3")
+        second = _create_session(session, path="Artist/Album/Second.mp3")
+
+        result = library_routes._get_upgrade_sessions(session=session)
+
+        assert {item["id"] for item in result} == {str(first.id), str(second.id)}
+        assert all(item["status"] == "pending" for item in result)
+
+    def test_respects_limit(self, session: Session):
+        for i in range(3):
+            _create_session(session, path=f"Artist/Album/Track{i}.mp3")
+
+        result = library_routes._get_upgrade_sessions(session=session, limit=2)
+
+        assert len(result) == 2
+
+    def test_returns_empty_list(self, session: Session):
+        assert library_routes._get_upgrade_sessions(session=session) == []
+
+
+class TestGetUpgradeSession:
+    def test_found(self, session: Session):
+        upgrade_session = _create_session(session)
+
+        result = library_routes._get_upgrade_session(
+            session=session, upgrade_session_id=upgrade_session.id
+        )
+
+        assert result["id"] == str(upgrade_session.id)
+        assert result["path"] == "Artist/Album/Track.mp3"
+
+    def test_not_found(self, session: Session):
+        with pytest.raises(HTTPException) as exc_info:
+            library_routes._get_upgrade_session(
+                session=session, upgrade_session_id=uuid.uuid4()
+            )
+
+        assert exc_info.value.status_code == 404

@@ -1,10 +1,18 @@
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from sqlmodel import Session, SQLModel, create_engine
+
+from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
+from db.upgrade_session import (
+    create_upgrade_session,
+    get_upgrade_session_by_id,
+)
 from lib.download import (
     download_missing_tracks,
     upgrade_non_lossless_tracks,
     upgrade_track,
+    upgrade_track_task,
 )
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
@@ -369,3 +377,139 @@ class TestUpgradeTrack:
 
         assert result is True
         mocks["os.remove"].assert_called_once_with("/music/Test Track.mp3")
+
+
+def _make_upgrade_session(**overrides) -> UpgradeSession:
+    defaults = {
+        "path": "Test Artist/Test Album/Test Track.mp3",
+        "artist_name": "Test Artist",
+        "track_name": "Test Track",
+        "album_name": "Test Album",
+        "status": UpgradeSessionStatus.pending,
+    }
+    defaults.update(overrides)
+    return UpgradeSession(**defaults)
+
+
+@contextmanager
+def _patch_upgrade_task_mocks(
+    *,
+    upgrade_session: UpgradeSession | None = None,
+    upgrade_result: bool = True,
+    upgrade_error: Exception | None = None,
+):
+    engine = create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    session = Session(engine)
+
+    if upgrade_session is not None:
+        create_upgrade_session(session, upgrade_session)
+
+    @contextmanager
+    def _isolated_session():
+        yield session
+
+    provider = MagicMock()
+    provider.rescan_library = AsyncMock()
+    upgrade = AsyncMock(return_value=upgrade_result, side_effect=upgrade_error)
+    sweep = MagicMock()
+
+    patches = [
+        patch("lib.download.get_isolated_session", _isolated_session),
+        patch("lib.download.upgrade_track", upgrade),
+        patch("lib.download.trigger_library_sweep", sweep),
+    ]
+
+    for patcher in patches:
+        patcher.start()
+
+    try:
+        yield session, upgrade, provider, sweep
+    finally:
+        patch.stopall()
+        session.close()
+        engine.dispose()
+
+
+class TestUpgradeTrackTask:
+    async def test_marks_completed_on_success(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(upgrade_session=upgrade_session) as (
+            session,
+            upgrade,
+            provider,
+            sweep,
+        ):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.finished_at is not None
+        assert result.error_message is None
+        upgrade.assert_awaited_once_with(
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+            existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+        )
+        provider.rescan_library.assert_awaited_once()
+        sweep.assert_called_once_with(force=True)
+
+    async def test_marks_failed_when_no_lossless_match(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session, upgrade_result=False
+        ) as (session, upgrade, provider, sweep):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.failed
+        assert result.finished_at is not None
+        assert result.error_message == (
+            "No lossless match found on Soulseek; original file kept"
+        )
+        upgrade.assert_awaited_once()
+        provider.rescan_library.assert_not_awaited()
+        sweep.assert_not_called()
+
+    async def test_marks_failed_on_exception(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            upgrade_error=RuntimeError("boom"),
+        ) as (session, upgrade, provider, sweep):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.failed
+        assert result.finished_at is not None
+        assert result.error_message is not None
+        assert "boom" in result.error_message
+        upgrade.assert_awaited_once()
+        provider.rescan_library.assert_not_awaited()
+        sweep.assert_not_called()

@@ -7,8 +7,11 @@ from fastapi import HTTPException, status
 
 from db.download_session import get_download_session_by_id, update_download_session
 from db.models.download_session import DownloadSession, DownloadSessionStatus
+from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.session import get_isolated_session
+from db.upgrade_session import get_upgrade_session_by_id, update_upgrade_session
 from lib.env import is_slskd_configured
+from lib.library import trigger_library_sweep
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
@@ -274,3 +277,57 @@ async def download_single_track(
         finally:
             if download_session:
                 update_download_session(session, download_session)
+
+
+async def upgrade_track_task(
+    *,
+    provider: MusicPlaylistProvider,
+    upgrade_session_id: uuid.UUID,
+    existing_path: str,
+    duration: int,
+) -> None:
+    """Upgrade a single library track to lossless."""
+
+    upgrade_session: UpgradeSession | None = None
+
+    with get_isolated_session() as session:
+        try:
+            upgrade_session = get_upgrade_session_by_id(session, upgrade_session_id)
+            if not upgrade_session:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Unable to find upgrade session with ID: {upgrade_session_id}",
+                )
+
+            upgrade_session.status = UpgradeSessionStatus.downloading
+            update_upgrade_session(session, upgrade_session)
+
+            is_success = await upgrade_track(
+                artist_name=upgrade_session.artist_name,
+                track_name=upgrade_session.track_name,
+                album_name=upgrade_session.album_name,
+                duration=duration,
+                existing_path=existing_path,
+            )
+
+            if is_success:
+                await provider.rescan_library()
+                trigger_library_sweep(force=True)
+                upgrade_session.status = UpgradeSessionStatus.completed
+            else:
+                upgrade_session.status = UpgradeSessionStatus.failed
+                upgrade_session.error_message = (
+                    "No lossless match found on Soulseek; original file kept"
+                )
+
+            upgrade_session.finished_at = get_now()
+
+        except Exception as e:
+            logger.exception("Upgrade session failed")
+            if upgrade_session:
+                upgrade_session.status = UpgradeSessionStatus.failed
+                upgrade_session.finished_at = get_now()
+                upgrade_session.error_message = format_exception(e)
+        finally:
+            if upgrade_session:
+                update_upgrade_session(session, upgrade_session)

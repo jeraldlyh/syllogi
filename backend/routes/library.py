@@ -1,4 +1,5 @@
 import logging
+import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
@@ -12,8 +13,15 @@ from db.library import (
     summarize_library,
     upsert_tracks,
 )
+from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.session import SessionDep
-from lib.download import upgrade_track
+from db.upgrade_session import (
+    create_upgrade_session,
+    get_active_upgrade_session,
+    get_upgrade_session_by_id,
+    get_upgrade_sessions,
+)
+from lib.download import upgrade_track_task
 from lib.env import is_slskd_configured
 from lib.library import (
     delete_empty_folders,
@@ -472,33 +480,15 @@ def _update_library_track(
     }
 
 
-async def _run_track_upgrade(
-    *,
-    artist_name: str,
-    track_name: str,
-    album_name: str,
-    duration: int,
-    existing_path: str,
-) -> None:
-    upgraded = await upgrade_track(
-        artist_name=artist_name,
-        track_name=track_name,
-        album_name=album_name,
-        duration=duration,
-        existing_path=existing_path,
-    )
-
-    if upgraded:
-        await get_provider().rescan_library()
-        trigger_library_sweep(force=True)
-
-
 @router.post(
     path="/upgrade",
     summary="Upgrade a library file to lossless",
     description=(
         "Download a FLAC copy of the named library file via slskd in the background. "
-        "The original file is removed only after the lossless download succeeds."
+        "The original file is removed only after the lossless download succeeds. "
+        "Returns an upgrade session whose status can be polled. If an upgrade for the "
+        "same path is already pending or downloading, that existing session is returned "
+        "instead of starting another one."
     ),
     responses={
         200: {
@@ -508,8 +498,17 @@ async def _run_track_upgrade(
                     "example": {
                         "success": True,
                         "data": {
-                            "started": True,
+                            "id": "2baf7b6b-87de-4289-bdd8-42f138f8c9e1",
                             "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                            "artist_name": "The Weeknd",
+                            "track_name": "Blinding Lights",
+                            "album_name": "After Hours",
+                            "status": "pending",
+                            "started_at": "2026-09-01T13:46:02+08:00",
+                            "finished_at": None,
+                            "error_message": None,
+                            "created_at": "2026-09-01T13:46:02+08:00",
+                            "updated_at": "2026-09-01T13:46:02+08:00",
                         },
                     }
                 }
@@ -518,6 +517,7 @@ async def _run_track_upgrade(
     },
 )
 def _upgrade_library_track(
+    session: SessionDep,
     item: UpgradeTrackRequest,
     background_tasks: BackgroundTasks,
 ) -> dict:
@@ -550,16 +550,116 @@ def _upgrade_library_track(
             detail="slskd is not configured",
         )
 
-    background_tasks.add_task(
-        _run_track_upgrade,
+    active_session = get_active_upgrade_session(session, item.path)
+
+    if active_session:
+        return active_session.to_dict()
+
+    upgrade_session = UpgradeSession(
+        path=item.path,
         artist_name=track.artist,
         track_name=track.title,
         album_name=track.album,
-        duration=track.duration,
+        status=UpgradeSessionStatus.pending,
+    )
+    create_upgrade_session(session, upgrade_session)
+    background_tasks.add_task(
+        upgrade_track_task,
+        provider=get_provider(),
+        upgrade_session_id=upgrade_session.id,
         existing_path=str(file_path),
+        duration=track.duration,
     )
 
-    return {"started": True, "path": item.path}
+    return upgrade_session.to_dict()
+
+
+@router.get(
+    path="/upgrades",
+    summary="List library upgrades",
+    description="Retrieve recent lossless upgrade requests and their statuses.",
+    responses={
+        200: {
+            "description": "Upgrade sessions retrieved successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": [
+                            {
+                                "id": "2baf7b6b-87de-4289-bdd8-42f138f8c9e1",
+                                "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                                "artist_name": "The Weeknd",
+                                "track_name": "Blinding Lights",
+                                "album_name": "After Hours",
+                                "status": "completed",
+                                "started_at": "2026-09-01T13:46:02+08:00",
+                                "finished_at": "2026-09-01T13:47:10+08:00",
+                                "error_message": None,
+                                "created_at": "2026-09-01T13:46:02+08:00",
+                                "updated_at": "2026-09-01T13:47:10+08:00",
+                            }
+                        ],
+                    }
+                }
+            },
+        }
+    },
+)
+def _get_upgrade_sessions(
+    session: SessionDep,
+    limit: Annotated[
+        int, Query(description="Number of upgrade sessions to return", ge=1, le=100)
+    ] = 20,
+) -> list[dict]:
+    upgrades = get_upgrade_sessions(session, limit=limit)
+    return [upgrade.to_dict() for upgrade in upgrades]
+
+
+@router.get(
+    path="/upgrades/{upgrade_session_id}",
+    summary="Get a library upgrade",
+    description="Retrieve a single lossless upgrade request and its current status.",
+    responses={
+        200: {
+            "description": "Upgrade session retrieved successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "id": "2baf7b6b-87de-4289-bdd8-42f138f8c9e1",
+                            "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                            "artist_name": "The Weeknd",
+                            "track_name": "Blinding Lights",
+                            "album_name": "After Hours",
+                            "status": "completed",
+                            "started_at": "2026-09-01T13:46:02+08:00",
+                            "finished_at": "2026-09-01T13:47:10+08:00",
+                            "error_message": None,
+                            "created_at": "2026-09-01T13:46:02+08:00",
+                            "updated_at": "2026-09-01T13:47:10+08:00",
+                        },
+                    }
+                }
+            },
+        },
+        404: {"description": "Upgrade session not found"},
+    },
+)
+def _get_upgrade_session(
+    session: SessionDep,
+    upgrade_session_id: uuid.UUID,
+) -> dict:
+    upgrade_session = get_upgrade_session_by_id(session, upgrade_session_id)
+
+    if not upgrade_session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unable to find upgrade session with ID: {upgrade_session_id}",
+        )
+
+    return upgrade_session.to_dict()
 
 
 @router.get(
