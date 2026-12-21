@@ -19,6 +19,29 @@ export const formatDateTime = (dateTime: string | null): string => {
   });
 };
 
+export const formatDate = (dateTime: string | null): string => {
+  if (!dateTime) return "";
+
+  const date = new Date(dateTime);
+
+  return date.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+};
+
+export const formatTime = (dateTime: string | null): string => {
+  if (!dateTime) return "";
+
+  const date = new Date(dateTime);
+
+  return date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
 export const capitaliseFirstLetter = (value: string): string => {
   return value.charAt(0).toUpperCase() + value.slice(1);
 };

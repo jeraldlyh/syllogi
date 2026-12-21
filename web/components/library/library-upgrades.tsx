@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/table";
 import { LibraryFormat } from "@/hooks/useLibrary";
 import { UpgradeSession, useUpgradeSessions } from "@/hooks/useUpgradeSessions";
-import { cn, formatDateTime } from "@/lib/utils";
+import { cn, formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import {
   ArrowRight,
   ArrowUpCircle,
@@ -153,14 +153,14 @@ export const LibraryUpgrades = () => {
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent text-xs text-muted-foreground">
+              <TableHead className="hidden md:table-cell w-px whitespace-nowrap">
+                Time
+              </TableHead>
               <TableHead className="w-full">Track</TableHead>
-              <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
+              <TableHead className="hidden md:table-cell w-px whitespace-nowrap">
                 Upgrade
               </TableHead>
               <TableHead className="w-px">Outcome</TableHead>
-              <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
-                When
-              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -169,12 +169,25 @@ export const LibraryUpgrades = () => {
               const outcome = getUpgradeOutcome(upgrade);
               const OutcomeIcon = outcome.icon;
               const finishedAt = upgrade.finished_at;
-              const whenTitle = finishedAt
+              const timeTitle = finishedAt
                 ? `Started ${formatDateTime(upgrade.started_at)}, finished ${formatDateTime(finishedAt)}`
                 : `Started ${formatDateTime(upgrade.started_at)}`;
 
               return (
                 <TableRow key={upgrade.id}>
+                  <TableCell className="hidden md:table-cell w-px whitespace-nowrap align-top">
+                    <Text
+                      muted
+                      title={timeTitle}
+                      className="tabular-nums"
+                      value={formatDate(finishedAt ?? upgrade.started_at)}
+                    />
+                    <Text
+                      muted
+                      className="tabular-nums"
+                      value={formatTime(finishedAt ?? upgrade.started_at)}
+                    />
+                  </TableCell>
                   <TableCell className="max-w-0 w-full align-top">
                     <Text
                       variant="sm"
@@ -183,13 +196,12 @@ export const LibraryUpgrades = () => {
                       value={upgrade.track_name}
                     />
                     <Text
-                      disableViewport
                       muted
                       className="truncate"
                       value={upgrade.artist_name}
                     />
                   </TableCell>
-                  <TableCell className="hidden sm:table-cell w-px whitespace-nowrap align-top">
+                  <TableCell className="hidden md:table-cell w-px whitespace-nowrap align-top">
                     <div className="flex items-center gap-1.5">
                       {source.format ? (
                         <TrackFormatBadge format={source.format} />
@@ -222,25 +234,16 @@ export const LibraryUpgrades = () => {
                           outcome.spin && "motion-safe:animate-spin",
                         )}
                       />
-                      <Text disableViewport value={outcome.label} />
+                      <Text value={outcome.label} />
                     </div>
                     {outcome.detail && (
                       <Text
-                        disableViewport
                         muted
                         title={outcome.detail}
                         className="line-clamp-2 pl-5 mt-0.5"
                         value={outcome.detail}
                       />
                     )}
-                  </TableCell>
-                  <TableCell className="hidden sm:table-cell w-px whitespace-nowrap align-top">
-                    <Text
-                      disableViewport
-                      muted
-                      title={whenTitle}
-                      value={formatDateTime(finishedAt ?? upgrade.started_at)}
-                    />
                   </TableCell>
                 </TableRow>
               );
