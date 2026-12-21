@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,8 +51,6 @@ const MISSING_OPTIONS = [
   { label: "Not linked to MusicBrainz", value: "musicbrainz_id" },
   { label: "Any tag missing", value: "any" },
 ];
-
-const PLACEHOLDER_ROWS = [0, 1, 2, 3, 4, 5];
 
 const StatDivider = () => (
   <span aria-hidden className="hidden h-3 w-px shrink-0 bg-border md:block" />
@@ -177,13 +176,7 @@ export const Library = () => {
 
   const renderContent = (): React.JSX.Element => {
     if (isLoading && !data) {
-      return (
-        <div className="flex flex-col gap-2 py-2">
-          {PLACEHOLDER_ROWS.map((row) => (
-            <Skeleton key={row} className="h-12 w-full" />
-          ))}
-        </div>
-      );
+      return <TableSkeleton rows={6} />;
     }
 
     if (isError) {

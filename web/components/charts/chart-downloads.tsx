@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,11 +54,7 @@ export const ChartDownloads = () => {
 
   const renderContent = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text className="text-muted-foreground italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isError) {

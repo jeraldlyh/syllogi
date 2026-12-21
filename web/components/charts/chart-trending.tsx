@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -188,11 +189,7 @@ export const ChartTrending = () => {
 
   const renderSearchGrid = (): React.JSX.Element => {
     if (isSearchLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text className="text-muted-foreground italic" value="Searching..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isSearchError) {
@@ -277,11 +274,7 @@ export const ChartTrending = () => {
 
   const renderSearchTable = (): React.JSX.Element => {
     if (isSearchLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text className="text-muted-foreground italic" value="Searching..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isSearchError) {
@@ -452,11 +445,7 @@ export const ChartTrending = () => {
 
   const renderGrid = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text className="text-muted-foreground italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isError) {
@@ -532,11 +521,7 @@ export const ChartTrending = () => {
 
   const renderTable = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text className="text-muted-foreground italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isError) {

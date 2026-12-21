@@ -1,4 +1,5 @@
 import { StatusBadge } from "@/components/common/status-badge";
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -263,11 +264,7 @@ export const RecommendationTable = () => {
 
   const renderTable = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text muted className="italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isError) {
