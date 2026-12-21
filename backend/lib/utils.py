@@ -200,6 +200,16 @@ def truncate(text: str, max_length: int) -> str:
     return text[:max_length]
 
 
+def as_list(value) -> list:
+    """Normalize a scalar, list/tuple or None into a list."""
+
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
 def format_exception(e: BaseException, max_length: int = 1024) -> str:
     """Format an exception with its traceback."""
 

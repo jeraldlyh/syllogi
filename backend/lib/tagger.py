@@ -1,16 +1,19 @@
+import base64
 import logging
 import os
 import re
 import unicodedata
 
 from mutagen import MutagenError
-from mutagen.flac import FLAC
-from mutagen.id3 import ID3, TALB, TCON, TDRC, TIT2, TPE1, UFID, USLT
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, UFID, USLT
 from mutagen.mp3 import MP3
 from mutagen.oggopus import OggOpus
 
+from lib.cover import get_image_mime
 from lib.models.library import AudioTags
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
+from lib.utils import as_list
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +205,7 @@ def read_audio_tags(file_path: str) -> tuple[AudioTags, int] | None:
         duration = int(audio.info.length) if audio.info else 0
 
         return tags, duration
-    except (MutagenError, OSError, KeyError, ValueError):
+    except MutagenError, OSError, KeyError, ValueError:
         logger.warning(f"Failed to read tags: {file_path}")
         return None
 
@@ -297,6 +300,175 @@ def write_audio_tags(file_path: str, tags: AudioTags) -> None:
     logger.info(f"Wrote tags: {file_path}")
 
 
+def _cover_mime(data: bytes, mime: str | None) -> str:
+    """Return the stored cover MIME type, else the sniffed type, else JPEG."""
+
+    return mime or get_image_mime(data) or "image/jpeg"
+
+
+def _parse_vorbis_pictures(values) -> list[Picture]:
+    pictures: list[Picture] = []
+
+    for encoded in as_list(values):
+        try:
+            pictures.append(Picture(base64.b64decode(encoded)))
+        except MutagenError, ValueError, TypeError:
+            continue
+
+    return pictures
+
+
+def _select_front_picture(pictures: list) -> Picture | APIC | None:
+    """Prefer a front cover (type 3), falling back to the first picture."""
+
+    for picture in pictures:
+        if picture.type == 3:
+            return picture
+    return pictures[0] if pictures else None
+
+
+def read_cover(file_path: str) -> tuple[bytes, str] | None:
+    """Read the embedded front cover bytes and MIME type from an audio file."""
+
+    try:
+        readable_path = resolve_existing_path(file_path)
+        extension = get_extension(file_path)
+
+        if extension == ".flac":
+            picture = _select_front_picture(FLAC(readable_path).pictures)
+
+            if picture is None:
+                return None
+
+            data = bytes(picture.data)
+            return data, _cover_mime(data, picture.mime)
+
+        if extension == ".mp3":
+            audio = MP3(readable_path)
+            frames = audio.tags.getall("APIC") if audio.tags is not None else []
+            frame = _select_front_picture(frames)
+
+            if frame is None:
+                return None
+
+            data = bytes(frame.data)
+            return data, _cover_mime(data, frame.mime)
+
+        if extension == ".opus":
+            audio = OggOpus(readable_path)
+            pictures = _parse_vorbis_pictures(audio.get("metadata_block_picture"))
+            picture = _select_front_picture(pictures)
+
+            if picture is not None:
+                data = bytes(picture.data)
+                return data, _cover_mime(data, picture.mime)
+
+            legacy = as_list(audio.get("coverart"))
+
+            if legacy:
+                data = base64.b64decode(legacy[0])
+                mime = _get_first_value(audio.get("coverartmime"))
+
+                return data, _cover_mime(data, mime)
+
+            return None
+        return None
+    except MutagenError, OSError, KeyError, ValueError, TypeError:
+        logger.warning(f"Failed to read cover: {file_path}")
+        return None
+
+
+def _new_picture(data: bytes, mime: str) -> Picture:
+    picture = Picture()
+    picture.type = 3
+    picture.mime = mime
+    picture.desc = "Cover"
+    picture.data = data
+    return picture
+
+
+def write_cover(file_path: str, data: bytes, mime: str) -> None:
+    """Replace every embedded picture with a single front cover."""
+
+    writable_path = resolve_existing_path(file_path)
+    extension = get_extension(file_path)
+
+    if extension == ".flac":
+        audio = FLAC(writable_path)
+        audio.clear_pictures()
+        audio.add_picture(_new_picture(data, mime))
+        audio.save()
+    elif extension == ".mp3":
+        audio = MP3(writable_path)
+
+        if audio.tags is None:
+            audio.add_tags()
+
+        id3 = audio.tags
+
+        if id3 is None:
+            raise ValueError(f"Unable to add tags: {file_path}")
+
+        id3.delall("APIC")
+        id3.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
+
+        audio.save()
+    elif extension == ".opus":
+        audio = OggOpus(writable_path)
+
+        if audio.tags is None:
+            audio.add_tags()
+
+        encoded = base64.b64encode(_new_picture(data, mime).write()).decode("ascii")
+        audio["metadata_block_picture"] = [encoded]
+
+        for legacy in ("coverart", "coverartmime"):
+            if legacy in audio:
+                del audio[legacy]
+
+        audio.save()
+    else:
+        raise ValueError(f"Unsupported file format: {file_path}")
+
+    logger.info(f"Wrote cover: {file_path}")
+
+
+def remove_cover(file_path: str) -> None:
+    """Remove every embedded picture from an audio file."""
+
+    writable_path = resolve_existing_path(file_path)
+    extension = get_extension(file_path)
+
+    if extension == ".flac":
+        audio = FLAC(writable_path)
+
+        if audio.pictures:
+            audio.clear_pictures()
+            audio.save()
+
+    elif extension == ".mp3":
+        audio = MP3(writable_path)
+
+        if audio.tags is not None:
+            audio.tags.delall("APIC")
+            audio.save()
+    elif extension == ".opus":
+        audio = OggOpus(writable_path)
+
+        if audio.tags is not None:
+            changed = False
+            for key in ("metadata_block_picture", "coverart", "coverartmime"):
+                if key in audio:
+                    del audio[key]
+                    changed = True
+            if changed:
+                audio.save()
+    else:
+        raise ValueError(f"Unsupported file format: {file_path}")
+
+    logger.info(f"Removed cover: {file_path}")
+
+
 async def tag_audio_file(
     file_path: str,
     artist_name: str,
@@ -339,7 +511,7 @@ async def tag_audio_file(
                 musicbrainz_id=current.musicbrainz_id,
             ),
         )
-    except (MutagenError, OSError, ValueError):
+    except MutagenError, OSError, ValueError:
         logger.error(f"Failed to tag: {file_path}")
         return False
     return True

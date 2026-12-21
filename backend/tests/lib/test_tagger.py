@@ -1,7 +1,11 @@
+import base64
 import unicodedata
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from mutagen.flac import FLAC, Picture
+from mutagen.mp3 import MP3
+from mutagen.oggopus import OggOpus
 
 from lib.models.library import AudioTags, LyricsCandidate
 from lib.tagger import (
@@ -10,9 +14,44 @@ from lib.tagger import (
     is_synced_lyrics,
     is_valid_lyrics,
     read_audio_tags,
+    read_cover,
+    remove_cover,
     resolve_existing_path,
     tag_audio_file,
+    write_audio_tags,
+    write_cover,
 )
+
+_AUDIO_FIXTURES = {
+    ".flac": "ZkxhQ4AAACIQABAAAAAAAAAACsRA8AAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ".mp3": (
+        "SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAwAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAA"
+        "AAAAAAAAAABJbmZvAAAADwAAAAMAAAHvAJOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OT"
+        "k8rKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKyv//////////////////////////////"
+        "/////////////wAAAABMYXZjNjEuMTkAAAAAAAAAAAAAAAAkAqMAAAAAAAAB7zBsVJ0AAAAAAP/7"
+        "EMQAA8AAAaQAAAAgAAA0gAAABExBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sSxCmDwAABpAAA"
+        "ACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxFODwAABpAAAACAAADSAAAAE"
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU="
+    ),
+    ".opus": (
+        "T2dnUwACAAAAAAAAAACYeIGfAAAAABu+E6sBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAA"
+        "AAAAAJh4gZ8BAAAAugplzgE9T3B1c1RhZ3MMAAAATGF2ZjYxLjcuMTAwAQAAAB0AAABlbmNvZGVy"
+        "PUxhdmM2MS4xOS4xMDEgbGlib3B1c09nZ1MABJgKAAAAAAAAmHiBnwIAAAAwxCV7AwcGBggL5jsj"
+        "q2AICKyzDsYICKyzDsY="
+    ),
+}
+
+
+def _picture_count(file_path, extension: str) -> int:
+    if extension == ".flac":
+        return len(FLAC(str(file_path)).pictures)
+    if extension == ".mp3":
+        audio = MP3(str(file_path))
+        return len(audio.tags.getall("APIC")) if audio.tags else 0
+    return len(OggOpus(str(file_path)).get("metadata_block_picture") or [])
 
 
 def make_candidate(**overrides) -> LyricsCandidate:
@@ -336,3 +375,90 @@ class TestTagAudioFile:
             )
 
         assert result is False
+
+
+class TestCoverArt:
+    @staticmethod
+    def _make_audio_file(tmp_path, extension: str):
+        file_path = tmp_path / f"Track{extension}"
+        file_path.write_bytes(base64.b64decode(_AUDIO_FIXTURES[extension]))
+        return file_path
+
+    @pytest.mark.parametrize("extension", [".flac", ".mp3", ".opus"])
+    def test_round_trips_cover(self, tmp_path, extension):
+        file_path = self._make_audio_file(tmp_path, extension)
+        data = b"\x89PNG\r\n\x1a\nfake-cover"
+
+        assert read_cover(str(file_path)) is None
+
+        write_cover(str(file_path), data, "image/png")
+
+        assert read_cover(str(file_path)) == (data, "image/png")
+
+        remove_cover(str(file_path))
+
+        assert read_cover(str(file_path)) is None
+
+    @pytest.mark.parametrize("extension", [".flac", ".mp3", ".opus"])
+    def test_replaces_all_existing_pictures(self, tmp_path, extension):
+        file_path = self._make_audio_file(tmp_path, extension)
+
+        write_cover(str(file_path), b"\xff\xd8\xfffirst", "image/jpeg")
+        write_cover(str(file_path), b"\x89PNG\r\n\x1a\nsecond", "image/png")
+
+        assert read_cover(str(file_path)) == (b"\x89PNG\r\n\x1a\nsecond", "image/png")
+        assert _picture_count(file_path, extension) == 1
+
+    @pytest.mark.parametrize("extension", [".flac", ".mp3", ".opus"])
+    def test_writing_tags_preserves_cover(self, tmp_path, extension):
+        file_path = self._make_audio_file(tmp_path, extension)
+        data = b"\x89PNG\r\n\x1a\nfake-cover"
+
+        write_cover(str(file_path), data, "image/png")
+        write_audio_tags(
+            str(file_path),
+            AudioTags(
+                title="Track",
+                artist="Artist",
+                album="Album",
+                date="2026",
+                genres=["Rock"],
+                lyrics="Some lyrics",
+                musicbrainz_id="mbid-123",
+            ),
+        )
+
+        assert read_cover(str(file_path)) == (data, "image/png")
+
+    def test_prefers_front_cover_over_first_picture(self, tmp_path):
+        file_path = self._make_audio_file(tmp_path, ".flac")
+        audio = FLAC(str(file_path))
+
+        back = Picture()
+        back.type = 4
+        back.mime = "image/jpeg"
+        back.data = b"\xff\xd8\xffback"
+        front = Picture()
+        front.type = 3
+        front.mime = "image/png"
+        front.data = b"\x89PNG\r\n\x1a\nfront"
+
+        audio.add_picture(back)
+        audio.add_picture(front)
+        audio.save()
+
+        assert read_cover(str(file_path)) == (b"\x89PNG\r\n\x1a\nfront", "image/png")
+
+    def test_opus_write_drops_legacy_coverart(self, tmp_path):
+        file_path = self._make_audio_file(tmp_path, ".opus")
+        audio = OggOpus(str(file_path))
+        audio["coverart"] = [base64.b64encode(b"\xff\xd8\xffold").decode()]
+        audio["coverartmime"] = ["image/jpeg"]
+        audio.save()
+
+        write_cover(str(file_path), b"\xff\xd8\xffnew", "image/jpeg")
+        audio = OggOpus(str(file_path))
+
+        assert "coverart" not in audio
+        assert "coverartmime" not in audio
+        assert read_cover(str(file_path)) == (b"\xff\xd8\xffnew", "image/jpeg")

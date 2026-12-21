@@ -2,6 +2,7 @@ import pytest
 
 from lib.models.provider import ProviderAuthError
 from lib.utils import (
+    as_list,
     convert_seconds_to_readable_time,
     format_exception,
     get_clean_name,
@@ -129,6 +130,20 @@ class TestTruncate:
 
     def test_zero_max_length(self):
         assert truncate("hello", 0) == ""
+
+
+class TestAsList:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (None, []),
+            ("a", ["a"]),
+            (["a", "b"], ["a", "b"]),
+            (("a", "b"), ["a", "b"]),
+        ],
+    )
+    def test_as_list(self, value, expected):
+        assert as_list(value) == expected
 
 
 class TestFormatException:
