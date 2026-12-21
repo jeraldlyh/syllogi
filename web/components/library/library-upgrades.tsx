@@ -119,6 +119,24 @@ export const LibraryUpgrades = () => {
                     className="truncate"
                     value={upgrade.path}
                   />
+                  {upgrade.status === "completed" &&
+                    upgrade.restored_playlists > 0 && (
+                      <Text
+                        disableViewport
+                        variant="sm"
+                        muted
+                        className="truncate"
+                        value={`Restored to ${upgrade.restored_playlists} ${upgrade.restored_playlists === 1 ? "playlist" : "playlists"}`}
+                      />
+                    )}
+                  {upgrade.status === "completed" && upgrade.error_message && (
+                    <p
+                      className="mt-1 text-xs text-amber-400/80 line-clamp-2"
+                      title={upgrade.error_message}
+                    >
+                      {upgrade.error_message}
+                    </p>
+                  )}
                   {upgrade.status === "failed" && upgrade.error_message && (
                     <p
                       className="mt-1 text-xs text-red-400/80 line-clamp-2"

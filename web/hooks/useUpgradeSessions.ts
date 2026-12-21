@@ -13,6 +13,7 @@ export interface UpgradeSession {
   started_at: string;
   finished_at: string | null;
   error_message: string | null;
+  restored_playlists: number;
   created_at: string;
   updated_at: string;
 }
