@@ -2,16 +2,22 @@ import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
-from fastapi import HTTPException
+import respx
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlmodel import Session
 from starlette.background import BackgroundTasks
 
+from app import ApiResponseMiddleware
 from db.models.library import LibraryTrack
 from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.upgrade_session import create_upgrade_session, get_upgrade_session_by_id
+from lib import cover_art as cover_lib
+from lib.models.library import CoverArtCandidate
 from routes import library as library_routes
-from routes.library import UpgradeTrackRequest
+from routes.library import UpdateCoverArtRequest, UpgradeTrackRequest
 
 
 def _make_library_track(**overrides) -> LibraryTrack:
@@ -261,3 +267,338 @@ class TestGetUpgradeSession:
             )
 
         assert exc_info.value.status_code == 404
+
+
+def _patch_cover_art_route(monkeypatch, *, file_path: Path | None = None):
+    file_path = file_path or Path("/downloads/Artist/Album/Track.flac")
+    write_cover_art = MagicMock()
+    remove_cover_art = MagicMock()
+    provider = MagicMock()
+    provider.rescan_library = AsyncMock()
+
+    monkeypatch.setattr(
+        library_routes, "resolve_library_path", MagicMock(return_value=file_path)
+    )
+    monkeypatch.setattr(library_routes, "write_cover_art", write_cover_art)
+    monkeypatch.setattr(library_routes, "remove_cover_art", remove_cover_art)
+    monkeypatch.setattr(
+        library_routes, "get_provider", MagicMock(return_value=provider)
+    )
+
+    return write_cover_art, remove_cover_art, provider
+
+
+class TestGetLibraryCoverArt:
+    def test_returns_raw_image(self, monkeypatch):
+        monkeypatch.setattr(
+            library_routes,
+            "resolve_library_path",
+            MagicMock(return_value=Path("/downloads/Artist/Track.flac")),
+        )
+        monkeypatch.setattr(
+            library_routes,
+            "read_cover_art",
+            MagicMock(return_value=(b"\xff\xd8\xffdata", "image/jpeg")),
+        )
+
+        response = library_routes._get_library_cover_art(path="Artist/Track.flac")
+
+        assert response.status_code == 200
+        assert response.body == b"\xff\xd8\xffdata"
+        assert response.media_type == "image/jpeg"
+        assert response.headers["cache-control"] == "no-store"
+
+    def test_returns_404_when_track_has_no_cover_art(self, monkeypatch):
+        monkeypatch.setattr(
+            library_routes,
+            "resolve_library_path",
+            MagicMock(return_value=Path("/downloads/Artist/Track.flac")),
+        )
+        monkeypatch.setattr(
+            library_routes, "read_cover_art", MagicMock(return_value=None)
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            library_routes._get_library_cover_art(path="Artist/Track.flac")
+
+        assert exc_info.value.status_code == 404
+
+    def test_raw_image_passes_through_response_middleware(self, monkeypatch):
+        app = FastAPI()
+        app.add_middleware(ApiResponseMiddleware)
+        app.include_router(library_routes.router, prefix="/api/library")
+        monkeypatch.setattr(
+            library_routes,
+            "resolve_library_path",
+            MagicMock(return_value=Path("/downloads/Artist/Track.flac")),
+        )
+        monkeypatch.setattr(
+            library_routes,
+            "read_cover_art",
+            MagicMock(return_value=(b"\xff\xd8\xffdata", "image/jpeg")),
+        )
+
+        response = TestClient(app).get(
+            "/api/library/cover-art", params={"path": "Artist/Track.flac"}
+        )
+
+        assert response.status_code == 200
+        assert response.content == b"\xff\xd8\xffdata"
+        assert response.headers["content-type"] == "image/jpeg"
+        assert response.headers["cache-control"] == "no-store"
+
+
+class TestUpdateLibraryCoverArt:
+    async def test_rejects_disallowed_host(self, monkeypatch):
+        write_cover_art, _, _ = _patch_cover_art_route(monkeypatch)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._update_library_cover_art(
+                item=UpdateCoverArtRequest(
+                    path="Artist/Album/Track.flac",
+                    url="https://evil.example/cover.jpg",
+                ),
+                background_tasks=BackgroundTasks(),
+            )
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Cover art URL host is not allowed"
+        write_cover_art.assert_not_called()
+
+    @respx.mock
+    async def test_rejects_redirect_to_disallowed_host(self, monkeypatch):
+        _patch_cover_art_route(monkeypatch)
+        respx.get("https://coverartarchive.org/release/abc/front-1200").mock(
+            return_value=httpx.Response(
+                302, headers={"location": "https://evil.example/cover.jpg"}
+            )
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._update_library_cover_art(
+                item=UpdateCoverArtRequest(
+                    path="Artist/Album/Track.flac",
+                    url="https://coverartarchive.org/release/abc/front-1200",
+                ),
+                background_tasks=BackgroundTasks(),
+            )
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Cover art URL host is not allowed"
+
+    @respx.mock
+    async def test_rejects_non_image(self, monkeypatch):
+        _patch_cover_art_route(monkeypatch)
+        respx.get("https://coverartarchive.org/release/abc/front-1200").mock(
+            return_value=httpx.Response(200, content=b"not an image")
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._update_library_cover_art(
+                item=UpdateCoverArtRequest(
+                    path="Artist/Album/Track.flac",
+                    url="https://coverartarchive.org/release/abc/front-1200",
+                ),
+                background_tasks=BackgroundTasks(),
+            )
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Cover art must be a JPEG or PNG image"
+
+    @respx.mock
+    async def test_rejects_oversize_image(self, monkeypatch):
+        write_cover_art, _, _ = _patch_cover_art_route(monkeypatch)
+        monkeypatch.setattr(cover_lib, "MAX_COVER_ART_BYTES", 16)
+        respx.get("https://coverartarchive.org/release/abc/front-1200").mock(
+            return_value=httpx.Response(200, content=b"\xff\xd8\xff" + b"x" * 32)
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._update_library_cover_art(
+                item=UpdateCoverArtRequest(
+                    path="Artist/Album/Track.flac",
+                    url="https://coverartarchive.org/release/abc/front-1200",
+                ),
+                background_tasks=BackgroundTasks(),
+            )
+
+        assert exc_info.value.status_code == 413
+        write_cover_art.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("upstream_status", "expected_status", "detail"),
+        [
+            (404, 404, "Cover art not found"),
+            (500, 502, "Cover art download failed"),
+        ],
+    )
+    @respx.mock
+    async def test_maps_upstream_errors(
+        self, monkeypatch, upstream_status, expected_status, detail
+    ):
+        _patch_cover_art_route(monkeypatch)
+        respx.get("https://coverartarchive.org/release/abc/front-1200").mock(
+            return_value=httpx.Response(upstream_status)
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._update_library_cover_art(
+                item=UpdateCoverArtRequest(
+                    path="Artist/Album/Track.flac",
+                    url="https://coverartarchive.org/release/abc/front-1200",
+                ),
+                background_tasks=BackgroundTasks(),
+            )
+
+        assert exc_info.value.status_code == expected_status
+        assert exc_info.value.detail == detail
+
+    @respx.mock
+    async def test_writes_cover_art_and_schedules_rescan(self, monkeypatch):
+        write_cover_art, _, provider = _patch_cover_art_route(monkeypatch)
+        image = b"\x89PNG\r\n\x1a\ndata"
+        respx.get("https://cdn-images.dzcdn.net/images/cover/abc/1000x1000.jpg").mock(
+            return_value=httpx.Response(
+                200, content=image, headers={"content-type": "text/plain"}
+            )
+        )
+        background_tasks = BackgroundTasks()
+
+        result = await library_routes._update_library_cover_art(
+            item=UpdateCoverArtRequest(
+                path="Artist/Album/Track.flac",
+                url="https://cdn-images.dzcdn.net/images/cover/abc/1000x1000.jpg",
+            ),
+            background_tasks=background_tasks,
+        )
+
+        assert result == {"path": "Artist/Album/Track.flac", "has_cover_art": True}
+        write_cover_art.assert_called_once_with(
+            "/downloads/Artist/Album/Track.flac", image, "image/png"
+        )
+        provider.rescan_library.assert_not_awaited()
+
+        await background_tasks()
+
+        provider.rescan_library.assert_awaited_once()
+
+
+class TestDeleteLibraryCoverArt:
+    async def test_removes_cover_art_and_schedules_rescan(self, monkeypatch):
+        _, remove_cover_art, provider = _patch_cover_art_route(monkeypatch)
+        background_tasks = BackgroundTasks()
+
+        result = library_routes._delete_library_cover_art(
+            path="Artist/Album/Track.flac", background_tasks=background_tasks
+        )
+
+        assert result == {"path": "Artist/Album/Track.flac", "has_cover_art": False}
+        remove_cover_art.assert_called_once_with("/downloads/Artist/Album/Track.flac")
+        provider.rescan_library.assert_not_awaited()
+
+        await background_tasks()
+
+        provider.rescan_library.assert_awaited_once()
+
+
+class TestGetCoverArtCandidates:
+    @staticmethod
+    def _patch_candidates(monkeypatch):
+        search = AsyncMock(
+            return_value=[
+                CoverArtCandidate(
+                    source="coverartarchive",
+                    url="https://coverartarchive.org/release/rel-1/front-1200",
+                    thumbnail_url="https://coverartarchive.org/release/rel-1/front-250",
+                    title="Album",
+                    artist_name="Artist",
+                ),
+                CoverArtCandidate(
+                    source="deezer",
+                    url="https://cdn-images.dzcdn.net/cover.jpg",
+                    thumbnail_url="https://cdn-images.dzcdn.net/thumb.jpg",
+                    title="Album",
+                    artist_name="Artist",
+                ),
+            ]
+        )
+        monkeypatch.setattr(library_routes, "search_cover_art_candidates", search)
+        return search
+
+    async def test_returns_serialized_candidates(self, monkeypatch):
+        search = self._patch_candidates(monkeypatch)
+
+        result = await library_routes._get_cover_art_candidates(
+            artist_name=" Artist ", album_name=" Album ", musicbrainz_id=" rec-1 "
+        )
+
+        search.assert_awaited_once_with(
+            artist_name="Artist", album_name="Album", musicbrainz_id="rec-1"
+        )
+        assert result == [
+            {
+                "source": "coverartarchive",
+                "url": "https://coverartarchive.org/release/rel-1/front-1200",
+                "thumbnail_url": "https://coverartarchive.org/release/rel-1/front-250",
+                "title": "Album",
+                "artist_name": "Artist",
+            },
+            {
+                "source": "deezer",
+                "url": "https://cdn-images.dzcdn.net/cover.jpg",
+                "thumbnail_url": "https://cdn-images.dzcdn.net/thumb.jpg",
+                "title": "Album",
+                "artist_name": "Artist",
+            },
+        ]
+
+    async def test_rejects_missing_criteria(self):
+        with pytest.raises(HTTPException) as exc_info:
+            await library_routes._get_cover_art_candidates()
+
+        assert exc_info.value.status_code == 400
+
+    def test_candidates_route_is_not_shadowed(self, monkeypatch):
+        search = self._patch_candidates(monkeypatch)
+        app = FastAPI()
+        app.include_router(library_routes.router, prefix="/api/library")
+
+        response = TestClient(app).get(
+            "/api/library/cover-art/candidates", params={"artist_name": "Artist"}
+        )
+
+        assert response.status_code == 200
+        assert response.json()[0]["source"] == "coverartarchive"
+        search.assert_awaited_once()
+
+
+class TestGetLibraryTrackCoverArt:
+    @pytest.mark.parametrize(
+        ("cover_art", "expected"),
+        [
+            ((b"\xff\xd8\xffdata", "image/jpeg"), True),
+            (None, False),
+        ],
+    )
+    def test_reports_has_cover_art(
+        self, monkeypatch, session: Session, cover_art, expected
+    ):
+        track = _make_library_track()
+        monkeypatch.setattr(
+            library_routes,
+            "resolve_library_path",
+            MagicMock(return_value=Path("/downloads/Artist/Album/Track.mp3")),
+        )
+        monkeypatch.setattr(
+            library_routes, "read_library_track", MagicMock(return_value=(track, ""))
+        )
+        monkeypatch.setattr(library_routes, "upsert_tracks", MagicMock())
+        monkeypatch.setattr(
+            library_routes, "read_cover_art", MagicMock(return_value=cover_art)
+        )
+
+        result = library_routes._get_library_track(
+            session=session, path="Artist/Album/Track.mp3"
+        )
+
+        assert result["has_cover_art"] is expected

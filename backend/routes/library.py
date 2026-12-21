@@ -3,6 +3,7 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
+from fastapi.responses import Response
 from mutagen import MutagenError
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,7 @@ from db.upgrade_session import (
     get_upgrade_session_by_id,
     get_upgrade_sessions,
 )
+from lib.cover_art import download_cover_art, search_cover_art_candidates
 from lib.download import upgrade_track_task
 from lib.env import is_slskd_configured
 from lib.library import (
@@ -37,7 +39,13 @@ from lib.providers import get_provider
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.slskd import is_slskd_reachable
-from lib.tagger import get_tag_frames, write_audio_tags
+from lib.tagger import (
+    get_tag_frames,
+    read_cover_art,
+    remove_cover_art,
+    write_audio_tags,
+    write_cover_art,
+)
 from lib.utils import LOSSLESS_EXTENSIONS
 
 logger = logging.getLogger(__name__)
@@ -64,6 +72,11 @@ class UpdateTagsRequest(BaseModel):
 
 class UpgradeTrackRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
+
+
+class UpdateCoverArtRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    url: str = Field(min_length=1, max_length=4096)
 
 
 @router.get(
@@ -407,6 +420,7 @@ def _get_library_track(
     return {
         **track.to_dict(lyrics=lyrics),
         "frames": get_tag_frames(str(file_path)),
+        "has_cover_art": read_cover_art(str(file_path)) is not None,
     }
 
 
@@ -479,6 +493,206 @@ def _update_library_track(
         **track.to_dict(lyrics=lyrics),
         "frames": get_tag_frames(str(file_path)),
     }
+
+
+@router.get(
+    path="/cover-art/candidates",
+    summary="Search cover art candidates",
+    description=(
+        "Find cover art candidates from Cover Art Archive and Deezer. "
+        "Provide a recording MusicBrainz ID or an artist name."
+    ),
+    responses={
+        200: {
+            "description": "Cover art candidates retrieved successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": [
+                            {
+                                "source": "coverartarchive",
+                                "url": "https://coverartarchive.org/release/106f62d1-bbd3-40d4-a619-12f2e1126b5f/front-1200",
+                                "thumbnail_url": "https://coverartarchive.org/release/106f62d1-bbd3-40d4-a619-12f2e1126b5f/front-250",
+                                "title": "LILAC",
+                                "artist_name": "IU",
+                            },
+                            {
+                                "source": "deezer",
+                                "url": "https://cdn-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg",
+                                "thumbnail_url": "https://cdn-images.dzcdn.net/images/cover/abc/250x250-000000-80-0-0.jpg",
+                                "title": "LILAC",
+                                "artist_name": "IU",
+                            },
+                        ],
+                    }
+                }
+            },
+        },
+        400: {
+            "description": "Neither a MusicBrainz ID nor an artist name was provided"
+        },
+    },
+)
+async def _get_cover_art_candidates(
+    artist_name: Annotated[str, Query(description="Artist name", max_length=200)] = "",
+    album_name: Annotated[str, Query(description="Album name", max_length=200)] = "",
+    musicbrainz_id: Annotated[
+        str, Query(description="Recording MusicBrainz ID", max_length=64)
+    ] = "",
+) -> list[dict]:
+    artist_name = artist_name.strip()
+    album_name = album_name.strip()
+    musicbrainz_id = musicbrainz_id.strip()
+
+    if not musicbrainz_id and not artist_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide a musicbrainz_id or an artist name",
+        )
+
+    candidates = await search_cover_art_candidates(
+        artist_name=artist_name,
+        album_name=album_name,
+        musicbrainz_id=musicbrainz_id,
+    )
+
+    return [candidate.to_dict() for candidate in candidates]
+
+
+@router.get(
+    path="/cover-art",
+    summary="Get a library file's cover art",
+    description="Return the embedded front cover art image of a single audio file.",
+    responses={
+        200: {
+            "description": "Cover art image retrieved successfully",
+            "content": {
+                "image/jpeg": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+                "image/png": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+        404: {"description": "Track has no cover art"},
+    },
+)
+def _get_library_cover_art(
+    path: Annotated[str, Query(description="File path relative to the library root")],
+) -> Response:
+    file_path = resolve_library_path(path)
+    cover_art = read_cover_art(str(file_path))
+
+    if cover_art is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No cover art found for {path}",
+        )
+
+    data, mime = cover_art
+
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.put(
+    path="/cover-art",
+    summary="Replace a library file's cover art",
+    description=(
+        "Download a JPEG or PNG cover art image from Cover Art Archive or Deezer, embed it as the "
+        "file's only front cover art, and trigger a music server rescan."
+    ),
+    responses={
+        200: {
+            "description": "Cover art written successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "path": "The Weeknd/After Hours/Blinding Lights.flac",
+                            "has_cover_art": True,
+                        },
+                    }
+                }
+            },
+        },
+        400: {"description": "Cover art URL is not allowed or is not a JPEG/PNG image"},
+        404: {"description": "Cover art not found upstream"},
+        413: {"description": "Cover art image exceeds the 10 MB limit"},
+        422: {"description": "Unable to write the cover art to the file"},
+        502: {"description": "Upstream cover art download failed"},
+    },
+)
+async def _update_library_cover_art(
+    item: UpdateCoverArtRequest,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    file_path = resolve_library_path(item.path)
+    data, mime = await download_cover_art(item.url)
+
+    try:
+        write_cover_art(str(file_path), data, mime)
+    except (MutagenError, OSError, ValueError) as e:
+        logger.error(f"Failed to write cover art to {item.path}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unable to write cover art to {item.path}",
+        )
+
+    background_tasks.add_task(get_provider().rescan_library)
+
+    return {"path": item.path, "has_cover_art": True}
+
+
+@router.delete(
+    path="/cover-art",
+    summary="Remove a library file's cover art",
+    description=(
+        "Remove every embedded picture from a single audio file and trigger a music "
+        "server rescan."
+    ),
+    responses={
+        200: {
+            "description": "Cover art removed successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "path": "The Weeknd/After Hours/Blinding Lights.flac",
+                            "has_cover_art": False,
+                        },
+                    }
+                }
+            },
+        },
+        422: {"description": "Unable to remove the cover art from the file"},
+    },
+)
+def _delete_library_cover_art(
+    path: Annotated[str, Query(description="File path relative to the library root")],
+    background_tasks: BackgroundTasks,
+) -> dict:
+    file_path = resolve_library_path(path)
+
+    try:
+        remove_cover_art(str(file_path))
+    except (MutagenError, OSError, ValueError) as e:
+        logger.error(f"Failed to remove cover art from {path}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unable to remove cover art from {path}",
+        )
+
+    background_tasks.add_task(get_provider().rescan_library)
+
+    return {"path": path, "has_cover_art": False}
 
 
 @router.post(
