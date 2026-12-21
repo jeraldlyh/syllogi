@@ -13,9 +13,9 @@ class CoverArtArchiveProvider(CoverArtProvider):
     async def search_cover_art(
         self,
         *,
-        artist_name: str = "",
-        album_name: str = "",
-        musicbrainz_id: str = "",
+        artist_name: str,
+        album_name: str,
+        musicbrainz_id: str,
         limit: int = 6,
     ) -> list[CoverArtCandidate]:
         provider = MusicBrainzMetadataProvider()

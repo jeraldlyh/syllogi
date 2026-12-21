@@ -26,7 +26,7 @@ class TestSearchCoverArt:
         provider = _patch_deezer(monkeypatch)
 
         result = await DeezerCoverArtProvider().search_cover_art(
-            artist_name="Artist", album_name="Album"
+            artist_name="Artist", album_name="Album", musicbrainz_id=""
         )
 
         provider.search_albums.assert_awaited_once_with(
@@ -45,7 +45,9 @@ class TestSearchCoverArt:
     async def test_searches_with_album_only(self, monkeypatch):
         provider = _patch_deezer(monkeypatch)
 
-        result = await DeezerCoverArtProvider().search_cover_art(album_name="Album")
+        result = await DeezerCoverArtProvider().search_cover_art(
+            artist_name="", album_name="Album", musicbrainz_id=""
+        )
 
         provider.search_albums.assert_awaited_once_with(
             artist_name="", album_name="Album", limit=6

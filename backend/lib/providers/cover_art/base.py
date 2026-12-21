@@ -10,9 +10,9 @@ class CoverArtProvider(ABC):
     async def search_cover_art(
         self,
         *,
-        artist_name: str = "",
-        album_name: str = "",
-        musicbrainz_id: str = "",
+        artist_name: str,
+        album_name: str,
+        musicbrainz_id: str,
         limit: int = 6,
     ) -> list[CoverArtCandidate]:
         """Search for cover art matching an album or recording.

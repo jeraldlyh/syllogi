@@ -45,7 +45,7 @@ class TestSearchCoverArt:
         )
 
         result = await CoverArtArchiveProvider().search_cover_art(
-            artist_name="Artist", musicbrainz_id="rec-1"
+            artist_name="Artist", album_name="Album", musicbrainz_id="rec-1"
         )
 
         assert result[0].artist_name == "Artist"
@@ -57,7 +57,7 @@ class TestSearchCoverArt:
         )
 
         result = await CoverArtArchiveProvider().search_cover_art(
-            artist_name="Artist", musicbrainz_id="rec-1"
+            artist_name="Artist", album_name="Album", musicbrainz_id="rec-1"
         )
 
         assert result == []
@@ -66,7 +66,7 @@ class TestSearchCoverArt:
         provider = _patch_musicbrainz(monkeypatch)
 
         result = await CoverArtArchiveProvider().search_cover_art(
-            artist_name="Artist", album_name="Album"
+            artist_name="Artist", album_name="Album", musicbrainz_id=""
         )
 
         provider.get_recording_releases.assert_not_awaited()
@@ -86,7 +86,9 @@ class TestSearchCoverArt:
     async def test_returns_empty_without_criteria(self, monkeypatch):
         provider = _patch_musicbrainz(monkeypatch)
 
-        result = await CoverArtArchiveProvider().search_cover_art()
+        result = await CoverArtArchiveProvider().search_cover_art(
+            artist_name="", album_name="", musicbrainz_id=""
+        )
 
         provider.get_recording_releases.assert_not_awaited()
         provider.search_release_groups.assert_not_awaited()
