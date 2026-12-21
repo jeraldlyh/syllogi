@@ -41,6 +41,7 @@ class UpgradeSession(TimestampMixin, SerializerMixin, SQLModel, table=True):
     )
 
     error_message: str | None = Field(default=None, max_length=1024, nullable=True)
+    restored_playlists: int = Field(default=0, nullable=False)
 
     def to_dict(self) -> dict:
         return {
@@ -53,6 +54,7 @@ class UpgradeSession(TimestampMixin, SerializerMixin, SQLModel, table=True):
             "started_at": format_time_with_locale(self.started_at),
             "finished_at": format_time_with_locale(self.finished_at),
             "error_message": self.error_message,
+            "restored_playlists": self.restored_playlists,
             "created_at": format_time_with_locale(self.created_at),
             "updated_at": format_time_with_locale(self.updated_at),
         }
