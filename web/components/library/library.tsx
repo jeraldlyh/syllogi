@@ -290,6 +290,7 @@ export const Library = () => {
 
   return (
     <>
+      <LibraryUpgrades />
       <Card>
         <CardHeader className="gap-4 pb-4">
           <CardTitle className="sr-only">Library</CardTitle>
@@ -470,7 +471,6 @@ export const Library = () => {
         </CardHeader>
         <CardContent>{renderContent()}</CardContent>
       </Card>
-      <LibraryUpgrades />
       <LibraryEditor
         path={openPath}
         onClose={() => setOpenPath(null)}

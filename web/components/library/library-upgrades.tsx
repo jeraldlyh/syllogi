@@ -92,17 +92,21 @@ export const LibraryUpgrades = () => {
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent text-xs text-muted-foreground">
-              <TableHead>Track</TableHead>
-              <TableHead>Artist</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead className="hidden sm:table-cell">Started</TableHead>
-              <TableHead className="hidden sm:table-cell">Finished</TableHead>
+              <TableHead className="w-full">Track</TableHead>
+              <TableHead className="whitespace-nowrap">Artist</TableHead>
+              <TableHead className="w-px whitespace-nowrap">Status</TableHead>
+              <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
+                Started
+              </TableHead>
+              <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
+                Finished
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {sortedUpgrades.map((upgrade) => (
               <TableRow key={upgrade.id}>
-                <TableCell className="max-w-0">
+                <TableCell className="max-w-0 w-full">
                   <Text
                     variant="sm"
                     className="truncate font-medium"
@@ -115,28 +119,28 @@ export const LibraryUpgrades = () => {
                     className="truncate"
                     value={upgrade.path}
                   />
-                </TableCell>
-                <TableCell>
-                  <Text
-                    className="text-muted-foreground"
-                    value={upgrade.artist_name}
-                  />
-                </TableCell>
-                <TableCell>
-                  <UpgradeStatusBadge status={upgrade.status} />
                   {upgrade.status === "failed" && upgrade.error_message && (
                     <p
-                      className="mt-1 max-w-[200px] text-xs text-red-400/80 line-clamp-2"
+                      className="mt-1 text-xs text-red-400/80 line-clamp-2"
                       title={upgrade.error_message}
                     >
                       {upgrade.error_message}
                     </p>
                   )}
                 </TableCell>
-                <TableCell className="hidden sm:table-cell">
+                <TableCell className="max-w-[10rem]">
+                  <Text
+                    className="text-muted-foreground truncate"
+                    value={upgrade.artist_name}
+                  />
+                </TableCell>
+                <TableCell className="w-px whitespace-nowrap">
+                  <UpgradeStatusBadge status={upgrade.status} />
+                </TableCell>
+                <TableCell className="hidden sm:table-cell w-px whitespace-nowrap">
                   <Text muted value={formatDateTime(upgrade.started_at)} />
                 </TableCell>
-                <TableCell className="hidden sm:table-cell">
+                <TableCell className="hidden sm:table-cell w-px whitespace-nowrap">
                   <Text muted value={formatDateTime(upgrade.finished_at)} />
                 </TableCell>
               </TableRow>
