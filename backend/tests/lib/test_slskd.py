@@ -11,6 +11,7 @@ from lib.models.slskd import (
     SlskdTrackCandidate,
 )
 from lib.slskd import (
+    HEALTH_CHECK_TIMEOUT,
     _cleanup_empty_dirs,
     _get_ranked_candidates,
     _rename_slskd_download,
@@ -371,9 +372,11 @@ class TestCleanupEmptyDirs:
 
 class TestIsSlskdReachable:
     async def test_returns_true_when_health_succeeds(self, monkeypatch):
-        monkeypatch.setattr(slskd_module, "_slskd", AsyncMock(return_value=None))
+        mock_slskd = AsyncMock(return_value=None)
+        monkeypatch.setattr(slskd_module, "_slskd", mock_slskd)
 
         assert await is_slskd_reachable() is True
+        mock_slskd.assert_awaited_once_with("/health", timeout=HEALTH_CHECK_TIMEOUT)
 
     async def test_returns_false_on_connect_error(self, monkeypatch):
         monkeypatch.setattr(
@@ -383,3 +386,10 @@ class TestIsSlskdReachable:
         )
 
         assert await is_slskd_reachable() is False
+
+    async def test_returns_false_on_timeout(self, monkeypatch):
+        mock_slskd = AsyncMock(side_effect=httpx.ReadTimeout("boom"))
+        monkeypatch.setattr(slskd_module, "_slskd", mock_slskd)
+
+        assert await is_slskd_reachable() is False
+        mock_slskd.assert_awaited_once_with("/health", timeout=HEALTH_CHECK_TIMEOUT)

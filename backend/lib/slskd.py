@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 SEARCH_POLL_INTERVAL = 10
 SEARCH_MAX_RETRIES = 18
 
+HEALTH_CHECK_TIMEOUT = 5
+
 DOWNLOAD_RETRY_INTERVAL = 15
 QUEUE_DOWNLOAD_MAX_RETRIES = 3
 CHECK_DOWNLOAD_MAX_RETRIES = 40
@@ -51,6 +53,7 @@ async def _slskd(
     *,
     method: str = "GET",
     json: Any = None,
+    timeout: float = 30,
 ) -> Any:
     """Make a request to the slskd API."""
 
@@ -59,7 +62,7 @@ async def _slskd(
 
     headers = {"X-API-Key": str(api_key)}
 
-    async with httpx.AsyncClient(verify=False, timeout=30) as client:
+    async with httpx.AsyncClient(verify=False, timeout=timeout) as client:
         response = await client.request(
             method=method, url=str(url).rstrip("/") + path, headers=headers, json=json
         )
@@ -79,7 +82,7 @@ async def is_slskd_reachable() -> bool:
     """Check whether slskd answers its health endpoint."""
 
     try:
-        await _slskd("/health")
+        await _slskd("/health", timeout=HEALTH_CHECK_TIMEOUT)
         return True
     except httpx.HTTPError:
         return False
