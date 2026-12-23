@@ -135,10 +135,7 @@ export const RecordingPanel = ({ initialQuery, linkedId, onApply }: IProps) => {
 
   return (
     <SourcePanel
-      eyebrow="Recording"
-      origin="musicbrainz"
-      originClassName="text-sky-400"
-      placeholder="Search artist and title"
+      placeholder="Search MusicBrainz by artist and title"
       initialQuery={initialQuery}
       onSearch={setQuery}
     >

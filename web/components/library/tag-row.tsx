@@ -2,10 +2,10 @@ import { TAG_FIELD_LABELS, TagField, TagSource } from "@/hooks/useLibrary";
 import { cn } from "@/lib/utils";
 
 const SOURCE_LABELS: Record<TagSource, string> = {
-  file: "on disk",
-  musicbrainz: "musicbrainz",
-  lrclib: "lrclib",
-  you: "edited",
+  file: "On disk",
+  musicbrainz: "MusicBrainz",
+  lrclib: "LRCLIB",
+  you: "Edited",
 };
 
 const SOURCE_STYLES: Record<TagSource, string> = {
@@ -47,10 +47,7 @@ export const TagRow = ({
     >
       <div className="flex items-baseline justify-between gap-3 pb-2">
         <div className="flex items-baseline gap-2.5">
-          <label
-            htmlFor={`tag-${field}`}
-            className="text-xs font-medium uppercase tracking-widest"
-          >
+          <label htmlFor={`tag-${field}`} className="text-xs font-medium">
             {label}
           </label>
           {showFrame && (
@@ -59,12 +56,7 @@ export const TagRow = ({
             </span>
           )}
         </div>
-        <span
-          className={cn(
-            "shrink-0 font-mono text-xs uppercase tracking-widest",
-            SOURCE_STYLES[source],
-          )}
-        >
+        <span className={cn("shrink-0 text-xs", SOURCE_STYLES[source])}>
           {SOURCE_LABELS[source]}
         </span>
       </div>

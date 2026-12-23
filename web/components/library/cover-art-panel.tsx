@@ -24,13 +24,20 @@ const candidateKey = (candidate: CoverArtCandidate): string =>
 interface IProps {
   path: string;
   hasCoverArt: boolean;
+  version: number;
   query: CoverArtQuery | null;
-  onSaved: () => void;
+  onApplied: () => void;
+  onRemoved: () => void;
 }
 
-export const CoverArtPanel = ({ path, hasCoverArt, query, onSaved }: IProps) => {
-  const [showCoverArt, setShowCoverArt] = useState(hasCoverArt);
-  const [version, setVersion] = useState(0);
+export const CoverArtPanel = ({
+  path,
+  hasCoverArt,
+  version,
+  query,
+  onApplied,
+  onRemoved,
+}: IProps) => {
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [isApplying, setIsApplying] = useState(false);
@@ -64,9 +71,8 @@ export const CoverArtPanel = ({ path, hasCoverArt, query, onSaved }: IProps) => 
         return;
       }
 
-      setShowCoverArt(true);
-      setVersion((previous) => previous + 1);
-      onSaved();
+      setSelectedKey(null);
+      onApplied();
       toast.success("Cover art applied", {
         description: "Cover art updated for this track.",
       });
@@ -97,9 +103,7 @@ export const CoverArtPanel = ({ path, hasCoverArt, query, onSaved }: IProps) => 
         return;
       }
 
-      setShowCoverArt(false);
-      setVersion((previous) => previous + 1);
-      onSaved();
+      onRemoved();
       toast.success("Cover art removed", {
         description: "Cover art removed for this track.",
       });
@@ -140,7 +144,7 @@ export const CoverArtPanel = ({ path, hasCoverArt, query, onSaved }: IProps) => 
     }
 
     return (
-      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      <ul className="grid grid-cols-3 gap-2 lg:grid-cols-4">
         {candidates.map((candidate) => {
           const key = candidateKey(candidate);
           const isSelected = key === selectedKey;
@@ -173,7 +177,7 @@ export const CoverArtPanel = ({ path, hasCoverArt, query, onSaved }: IProps) => 
                     </span>
                   )}
                 </span>
-                <span className="truncate font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <span className="truncate text-xs text-muted-foreground">
                   {SOURCE_LABELS[candidate.source]}
                 </span>
                 <span className="block truncate text-xs font-medium">
@@ -188,72 +192,66 @@ export const CoverArtPanel = ({ path, hasCoverArt, query, onSaved }: IProps) => 
   };
 
   return (
-    <section className="flex h-full min-h-0 flex-col rounded-md border border-border bg-card">
-      <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-        <h3 className="font-mono text-xs uppercase tracking-widest text-foreground">
-          Cover
-        </h3>
-        <span className="font-mono text-xs uppercase tracking-widest text-amber-400">
-          artwork
-        </span>
-      </header>
-      <div className="flex max-h-72 min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 lg:max-h-none no-scrollbar">
-        <Text
-          variant="xs"
-          muted
-          value="Cover art changes apply immediately and are not part of Save changes."
-        />
-        <div className="flex items-start gap-3">
-          <div className="h-24 w-24 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-            {showCoverArt ? (
-              <img
-                src={`/api/library/cover-art?path=${encodeURIComponent(path)}&v=${version}`}
-                alt="Current cover art"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-xs text-muted-foreground">
-                <ImageOff className="h-4 w-4" />
-                No cover art
-              </div>
-            )}
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-start gap-3 p-3">
+        <div className="h-32 w-32 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
+          {hasCoverArt ? (
+            <img
+              src={`/api/library/cover-art?path=${encodeURIComponent(path)}&v=${version}`}
+              alt="Current cover art"
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-xs text-muted-foreground">
+              <ImageOff className="h-4 w-4" />
+              No cover art
+            </div>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+          {hasCoverArt && (
             <Button
               type="button"
               size="sm"
+              variant="outline"
               className="h-7 gap-1.5 text-xs"
-              disabled={!selected || isApplying}
-              onClick={apply}
+              disabled={isRemoving}
+              onClick={remove}
             >
-              {isApplying ? (
+              {isRemoving ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Check className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" />
               )}
-              Apply cover art
+              Remove cover art
             </Button>
-            {showCoverArt && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1.5 text-xs"
-                disabled={isRemoving}
-                onClick={remove}
-              >
-                {isRemoving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="h-3.5 w-3.5" />
-                )}
-                Remove cover art
-              </Button>
-            )}
-          </div>
+          )}
+          <Text
+            variant="xs"
+            muted
+            value="Cover art changes apply right away, separately from Save changes."
+          />
         </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 no-scrollbar">
         {renderCandidates()}
       </div>
-    </section>
+      <div className="flex shrink-0 justify-end border-t border-border p-3">
+        <Button
+          type="button"
+          size="sm"
+          className="h-7 gap-1.5 text-xs"
+          disabled={!selected || isApplying}
+          onClick={apply}
+        >
+          {isApplying ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Check className="h-3.5 w-3.5" />
+          )}
+          Apply cover art
+        </Button>
+      </div>
+    </div>
   );
 };

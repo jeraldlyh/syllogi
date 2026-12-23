@@ -118,10 +118,7 @@ export const LyricsPanel = ({ initialQuery, onApply }: IProps) => {
 
   return (
     <SourcePanel
-      eyebrow="Lyrics"
-      origin="lrclib"
-      originClassName="text-rose-400"
-      placeholder="Search artist and title"
+      placeholder="Search LRCLIB by artist and title"
       initialQuery={initialQuery}
       onSearch={setQuery}
     >

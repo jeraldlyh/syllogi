@@ -2,6 +2,7 @@ import { TrackFormatBadge } from "@/components/common/track-format-badge";
 import { Text } from "@/components/common/text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Tooltip,
@@ -18,13 +19,16 @@ import {
 import { useSlskdHealth } from "@/hooks/useSlskdHealth";
 import { UPGRADE_SESSIONS_KEY } from "@/hooks/useUpgradeSessions";
 import { api } from "@/lib/api";
-import { formatClock, formatSize, removeFileExtension } from "@/lib/utils";
+import { cn, formatClock, formatSize, removeFileExtension } from "@/lib/utils";
 import {
   ArrowUpCircle,
+  Check,
   ExternalLink,
+  ImageOff,
   Loader2,
   Save,
   Undo2,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -33,6 +37,16 @@ import { CoverArtPanel } from "./cover-art-panel";
 import { LyricsPanel } from "./lyrics-panel";
 import { RecordingPanel } from "./recording-panel";
 import { TagRow } from "./tag-row";
+
+type LookupTab = "recording" | "lyrics" | "cover-art";
+
+const getLookupTabClass = (isPresent: boolean): string =>
+  cn(
+    "inline-flex items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 after:hidden",
+    isPresent
+      ? "bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300 data-[state=active]:border-emerald-500/50 data-[state=active]:bg-emerald-500/20 data-[state=active]:text-emerald-300"
+      : "bg-red-500/10 text-red-400 hover:bg-red-500/15 hover:text-red-300 data-[state=active]:border-red-500/50 data-[state=active]:bg-red-500/20 data-[state=active]:text-red-300",
+  );
 
 interface Draft {
   title: string;
@@ -115,6 +129,9 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   const [isSaving, setIsSaving] = useState(false);
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [isUpgradeRequested, setIsUpgradeRequested] = useState(false);
+  const [activeLookup, setActiveLookup] = useState<LookupTab>("recording");
+  const [hasCoverArt, setHasCoverArt] = useState(detail.has_cover_art);
+  const [coverArtVersion, setCoverArtVersion] = useState(0);
   const flashTimer = useRef<NodeJS.Timeout | undefined>(undefined);
   const { data: slskd, isLoading: isSlskdLoading } = useSlskdHealth();
 
@@ -226,6 +243,18 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
     setDraft(baseline);
     setSources(defaultSources);
     flash([]);
+  };
+
+  const handleCoverArtApplied = (): void => {
+    setHasCoverArt(true);
+    setCoverArtVersion((previous) => previous + 1);
+    onSaved();
+  };
+
+  const handleCoverArtRemoved = (): void => {
+    setHasCoverArt(false);
+    setCoverArtVersion((previous) => previous + 1);
+    onSaved();
   };
 
   const save = async (): Promise<void> => {
@@ -340,23 +369,42 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   return (
     <div className="flex flex-col">
       <div className="flex flex-col gap-3 border-b border-border px-4 pb-4 pt-2 md:flex-row md:items-start md:justify-between">
-        <div className="min-w-0">
-          <h2 className="truncate text-xl font-semibold tracking-tight">
-            {draft.title || removeFileExtension(detail.filename)}
-          </h2>
-          <Text mono muted className="mt-1 truncate" value={detail.path} />
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <TrackFormatBadge format={detail.format} />
-            <span className="font-mono text-xs text-muted-foreground">
-              {formatClock(detail.duration)} | {formatSize(detail.size)}
-            </span>
+        <div className="flex min-w-0 items-start gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveLookup("cover-art")}
+            aria-label="Change cover art"
+            className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-border bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-24 lg:w-24"
+          >
+            {hasCoverArt ? (
+              <img
+                src={`/api/library/cover-art?path=${encodeURIComponent(detail.path)}&v=${coverArtVersion}`}
+                alt="Cover art"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <span className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-xs text-muted-foreground">
+                <ImageOff className="h-4 w-4" />
+                No cover art
+              </span>
+            )}
+          </button>
+          <div className="min-w-0">
+            <h2 className="truncate text-xl font-semibold tracking-tight">
+              {draft.title || removeFileExtension(detail.filename)}
+            </h2>
+            <Text mono muted className="mt-1 truncate" value={detail.path} />
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <TrackFormatBadge format={detail.format} />
+              <span className="font-mono text-xs text-muted-foreground">
+                {formatClock(detail.duration)} | {formatSize(detail.size)}
+              </span>
+            </div>
           </div>
         </div>
         <div className="flex items-center self-end gap-2">
           {isDirty && (
-            <span className="font-mono text-xs uppercase tracking-widest text-amber-400">
-              Unsaved
-            </span>
+            <span className="text-xs text-amber-400">Unsaved changes</span>
           )}
           {detail.format !== "flac" &&
             (upgradeDisabledReason ? (
@@ -457,31 +505,100 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
               onChange={(event) =>
                 setField("lyrics", event.target.value, "lyrics")
               }
+              onFocus={() => setActiveLookup("lyrics")}
               placeholder="Paste lyrics, or take a match from LRCLIB"
               className="min-h-48 resize-y font-mono text-xs leading-relaxed no-scrollbar"
             />
           </TagRow>
         </div>
-        <div className="flex min-h-0 w-full flex-col gap-4">
-          <div className="flex min-h-0 flex-col lg:flex-1">
+        <Tabs
+          value={activeLookup}
+          onValueChange={(value) => setActiveLookup(value as LookupTab)}
+          className="flex h-full max-h-[70vh] min-h-0 w-full flex-col rounded-md border border-border bg-card lg:max-h-none"
+        >
+          <TabsList className="shrink-0 items-center gap-2 px-3 py-2">
+            <TabsTrigger
+              value="recording"
+              className={getLookupTabClass(Boolean(draft.musicbrainz_id))}
+            >
+              Recording
+              {draft.musicbrainz_id ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="sr-only">
+                {" "}
+                {draft.musicbrainz_id ? "linked" : "not linked"}
+              </span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="lyrics"
+              className={getLookupTabClass(Boolean(draft.lyrics.trim()))}
+            >
+              Lyrics
+              {draft.lyrics.trim() ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="sr-only">
+                {" "}
+                {draft.lyrics.trim() ? "set" : "not set"}
+              </span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="cover-art"
+              className={getLookupTabClass(hasCoverArt)}
+            >
+              Cover art
+              {hasCoverArt ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="sr-only">
+                {" "}
+                {hasCoverArt ? "set" : "not set"}
+              </span>
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent
+            value="recording"
+            forceMount
+            hidden={activeLookup !== "recording"}
+            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+          >
             <RecordingPanel
               initialQuery={searchQuery}
               linkedId={draft.musicbrainz_id}
               onApply={applyRecording}
             />
-          </div>
-          <div className="flex min-h-0 flex-col lg:flex-1">
+          </TabsContent>
+          <TabsContent
+            value="lyrics"
+            forceMount
+            hidden={activeLookup !== "lyrics"}
+            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+          >
             <LyricsPanel initialQuery={searchQuery} onApply={applyLyrics} />
-          </div>
-          <div className="flex min-h-0 flex-col lg:flex-1">
+          </TabsContent>
+          <TabsContent
+            value="cover-art"
+            forceMount
+            hidden={activeLookup !== "cover-art"}
+            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+          >
             <CoverArtPanel
               path={detail.path}
-              hasCoverArt={detail.has_cover_art}
+              hasCoverArt={hasCoverArt}
+              version={coverArtVersion}
               query={coverArtQuery}
-              onSaved={onSaved}
+              onApplied={handleCoverArtApplied}
+              onRemoved={handleCoverArtRemoved}
             />
-          </div>
-        </div>
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   );
