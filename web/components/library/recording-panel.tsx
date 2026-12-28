@@ -1,21 +1,35 @@
 import { Text } from "@/components/common/text";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { RecordingMatch, useRecordingMatches } from "@/hooks/useLibrary";
 import { cn, formatClock } from "@/lib/utils";
-import { ExternalLink, Link2 } from "lucide-react";
+import { Check, ExternalLink, Link2 } from "lucide-react";
 import { useState } from "react";
 import { PanelMessage, SourcePanel } from "./source-panel";
 
 const MAX_GENRES = 4;
+const DURATION_MATCH_TOLERANCE_SECONDS = 2;
 
 interface IProps {
   initialQuery: string;
   linkedId: string;
+  trackDuration: number;
   onApply: (match: RecordingMatch) => void;
 }
 
-export const RecordingPanel = ({ initialQuery, linkedId, onApply }: IProps) => {
+export const RecordingPanel = ({
+  initialQuery,
+  linkedId,
+  trackDuration,
+  onApply,
+}: IProps) => {
   const [query, setQuery] = useState(initialQuery);
   const { data, isLoading, isError } = useRecordingMatches(query || null);
 
@@ -37,99 +51,145 @@ export const RecordingPanel = ({ initialQuery, linkedId, onApply }: IProps) => {
     }
 
     return (
-      <ul className="flex flex-col gap-2">
-        {data.map((match) => {
-          const isLinked = Boolean(linkedId) && match.id === linkedId;
+      <div className="overflow-hidden rounded-md border border-border">
+        <Table>
+          <TableHeader>
+            <TableRow className="text-xs text-muted-foreground hover:bg-transparent">
+              <TableHead className="w-full">Recording</TableHead>
+              <TableHead className="hidden sm:table-cell w-px whitespace-nowrap">
+                Year
+              </TableHead>
+              <TableHead className="w-px whitespace-nowrap text-right">
+                Length
+              </TableHead>
+              <TableHead className="w-px">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.map((match) => {
+              const isLinked = Boolean(linkedId) && match.id === linkedId;
+              const isDurationMatch =
+                Boolean(match.duration) &&
+                Boolean(trackDuration) &&
+                Math.abs(match.duration - trackDuration) <=
+                  DURATION_MATCH_TOLERANCE_SECONDS;
+              const genres = match.genres.slice(0, MAX_GENRES).join(", ");
+              const firstLineTitle = `${match.title}${
+                match.disambiguation ? ` (${match.disambiguation})` : ""
+              }${genres ? `\nGenres: ${genres}` : ""}`;
 
-          return (
-            <li
-              key={match.id}
-              className={cn(
-                "rounded-md border p-3 transition-colors",
-                isLinked
-                  ? "border-primary/40 bg-primary/5"
-                  : "border-border hover:border-muted-foreground/30",
-              )}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">
-                    {match.title}
-                    {match.disambiguation && (
-                      <span className="text-muted-foreground">
-                        &nbsp;({match.disambiguation})
-                      </span>
-                    )}
-                  </p>
-                  <Text
-                    muted
-                    className="truncate"
-                    value={[match.artist_name, match.album_name]
-                      .filter(Boolean)
-                      .join(" - ")}
-                  />
-                </div>
-                {isLinked && (
-                  <Badge
-                    variant="outline"
-                    className="shrink-0 gap-1 border-primary/30 bg-primary/10 text-xs uppercase tracking-wider text-primary"
-                  >
-                    <Link2 className="h-3 w-3" />
-                    Linked
-                  </Badge>
-                )}
-              </div>
-              <Text
-                mono
-                muted
-                className="mt-1.5"
-                value={[match.year, formatClock(match.duration)]
-                  .filter(Boolean)
-                  .join(" | ")}
-              />
-              {match.genres.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {match.genres.slice(0, MAX_GENRES).map((genre) => (
-                    <Badge
-                      key={genre}
-                      variant="secondary"
-                      className="text-xs font-normal"
+              return (
+                <TableRow
+                  key={match.id}
+                  className={cn(isLinked && "bg-primary/5 hover:bg-primary/10")}
+                >
+                  <TableCell className="max-w-0 w-full align-middle">
+                    <div
+                      className="flex min-w-0 items-center gap-1"
+                      title={firstLineTitle}
                     >
-                      {genre}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              <div className="mt-2.5 flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={isLinked ? "secondary" : "default"}
-                  className="h-7 text-xs"
-                  onClick={() => onApply(match)}
-                >
-                  {isLinked ? "Apply again" : "Use this recording"}
-                </Button>
-                <Button
-                  asChild
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                >
-                  <a
-                    href={match.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label={`Open ${match.title} on MusicBrainz`}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                </Button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+                      {isLinked && (
+                        <>
+                          <Link2
+                            className="h-3.5 w-3.5 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">Linked: </span>
+                        </>
+                      )}
+                      <div className="min-w-0 truncate">
+                        <Text
+                          variant="sm"
+                          className="inline truncate font-medium"
+                          value={match.title}
+                        />
+                        {match.disambiguation && (
+                          <span className="text-sm text-muted-foreground">
+                            &nbsp;({match.disambiguation})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Text
+                      muted
+                      className="truncate"
+                      value={[match.artist_name, match.album_name]
+                        .filter(Boolean)
+                        .join(" - ")}
+                    />
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell w-px whitespace-nowrap align-middle">
+                    <Text
+                      muted
+                      className="tabular-nums"
+                      value={match.year || "—"}
+                    />
+                  </TableCell>
+                  <TableCell className="w-px whitespace-nowrap text-right align-middle">
+                    {match.duration > 0 ? (
+                      isDurationMatch ? (
+                        <span className="inline-flex items-center justify-end gap-1 text-emerald-400">
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                          <Text
+                            className="tabular-nums text-emerald-400"
+                            title="Matches the file length"
+                            value={formatClock(match.duration)}
+                          />
+                          <span className="sr-only">
+                            , matches the file length
+                          </span>
+                        </span>
+                      ) : (
+                        <Text
+                          className="tabular-nums"
+                          value={formatClock(match.duration)}
+                        />
+                      )
+                    ) : (
+                      <Text muted className="tabular-nums" value="—" />
+                    )}
+                  </TableCell>
+                  <TableCell className="w-px whitespace-nowrap align-middle">
+                    <div className="flex items-center justify-end gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isLinked ? "secondary" : "default"}
+                        className="h-7 text-xs"
+                        aria-label={
+                          isLinked
+                            ? `Reapply recording ${match.title}`
+                            : `Use recording ${match.title}`
+                        }
+                        onClick={() => onApply(match)}
+                      >
+                        {isLinked ? "Reapply" : "Use"}
+                      </Button>
+                      <Button
+                        asChild
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                      >
+                        <a
+                          href={match.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open ${match.title} on MusicBrainz`}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
     );
   };
 

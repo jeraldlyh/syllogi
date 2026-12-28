@@ -572,6 +572,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
             <RecordingPanel
               initialQuery={searchQuery}
               linkedId={draft.musicbrainz_id}
+              trackDuration={detail.duration}
               onApply={applyRecording}
             />
           </TabsContent>
