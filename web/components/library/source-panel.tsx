@@ -8,6 +8,7 @@ interface IProps {
   placeholder: string;
   initialQuery: string;
   onSearch: (query: string) => void;
+  flush?: boolean;
   children: React.ReactNode;
 }
 
@@ -15,6 +16,7 @@ export const SourcePanel = ({
   placeholder,
   initialQuery,
   onSearch,
+  flush = false,
   children,
 }: IProps) => {
   const [term, setTerm] = useState(initialQuery);
@@ -45,7 +47,13 @@ export const SourcePanel = ({
           Search
         </Button>
       </form>
-      <div className="min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar">
+      <div
+        className={
+          flush
+            ? "flex min-h-0 flex-1 flex-col overflow-y-auto no-scrollbar"
+            : "min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar"
+        }
+      >
         {children}
       </div>
     </div>

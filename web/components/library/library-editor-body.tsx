@@ -582,7 +582,11 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
             hidden={activeLookup !== "lyrics"}
             className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
           >
-            <LyricsPanel initialQuery={searchQuery} onApply={applyLyrics} />
+            <LyricsPanel
+              initialQuery={searchQuery}
+              trackDuration={detail.duration}
+              onApply={applyLyrics}
+            />
           </TabsContent>
           <TabsContent
             value="cover-art"
