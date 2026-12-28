@@ -15,7 +15,6 @@ import { useState } from "react";
 import { PanelMessage, SourcePanel } from "./source-panel";
 
 const MAX_GENRES = 4;
-const DURATION_MATCH_TOLERANCE_SECONDS = 2;
 
 interface IProps {
   initialQuery: string;
@@ -70,11 +69,7 @@ export const RecordingPanel = ({
           <TableBody>
             {data.map((match) => {
               const isLinked = Boolean(linkedId) && match.id === linkedId;
-              const isDurationMatch =
-                Boolean(match.duration) &&
-                Boolean(trackDuration) &&
-                Math.abs(match.duration - trackDuration) <=
-                  DURATION_MATCH_TOLERANCE_SECONDS;
+              const isDurationMatch = match.duration === trackDuration;
               const genres = match.genres.slice(0, MAX_GENRES).join(", ");
               const firstLineTitle = `${match.title}${
                 match.disambiguation ? ` (${match.disambiguation})` : ""
