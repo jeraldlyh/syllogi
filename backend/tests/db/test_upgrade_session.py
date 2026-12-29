@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from sqlmodel import Session
@@ -66,6 +67,27 @@ class TestGetUpgradeSessions:
                 session, _make_upgrade_session(track_name=f"Track {i}")
             )
         assert len(get_upgrade_sessions(session)) == 20
+
+    def test_returns_newest_sessions_first(self, session: Session):
+        first = create_upgrade_session(
+            session, _make_upgrade_session(track_name="First")
+        )
+        time.sleep(0.01)
+        second = create_upgrade_session(
+            session, _make_upgrade_session(track_name="Second")
+        )
+        time.sleep(0.01)
+        third = create_upgrade_session(
+            session, _make_upgrade_session(track_name="Third")
+        )
+
+        result = get_upgrade_sessions(session, limit=2)
+
+        assert [upgrade_session.id for upgrade_session in result] == [
+            third.id,
+            second.id,
+        ]
+        assert first.id not in [upgrade_session.id for upgrade_session in result]
 
 
 class TestUpdateUpgradeSession:
