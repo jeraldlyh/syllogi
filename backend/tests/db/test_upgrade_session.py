@@ -4,7 +4,9 @@ from sqlmodel import Session
 
 from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.upgrade_session import (
+    INTERRUPTED_BY_RESTART_MESSAGE,
     create_upgrade_session,
+    fail_interrupted_upgrade_sessions,
     get_active_upgrade_session,
     get_upgrade_session_by_id,
     get_upgrade_sessions,
@@ -101,3 +103,40 @@ class TestGetActiveUpgradeSession:
 
         assert result is not None
         assert result.id == active.id
+
+
+class TestFailInterruptedUpgradeSessions:
+    def test_marks_pending_and_downloading_failed(self, session: Session):
+        pending = create_upgrade_session(
+            session,
+            _make_upgrade_session(status=UpgradeSessionStatus.pending),
+        )
+        downloading = create_upgrade_session(
+            session,
+            _make_upgrade_session(status=UpgradeSessionStatus.downloading),
+        )
+        completed = create_upgrade_session(
+            session,
+            _make_upgrade_session(status=UpgradeSessionStatus.completed),
+        )
+        failed = create_upgrade_session(
+            session,
+            _make_upgrade_session(
+                status=UpgradeSessionStatus.failed,
+                error_message="existing error",
+            ),
+        )
+
+        count = fail_interrupted_upgrade_sessions(session)
+
+        assert count == 2
+        for upgrade_session in (pending, downloading):
+            session.refresh(upgrade_session)
+            assert upgrade_session.status == UpgradeSessionStatus.failed
+            assert upgrade_session.finished_at is not None
+            assert upgrade_session.error_message == INTERRUPTED_BY_RESTART_MESSAGE
+        session.refresh(completed)
+        assert completed.status == UpgradeSessionStatus.completed
+        session.refresh(failed)
+        assert failed.error_message == "existing error"
+        assert fail_interrupted_upgrade_sessions(session) == 0

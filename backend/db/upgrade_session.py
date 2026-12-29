@@ -5,6 +5,9 @@ from sqlmodel import desc, select
 
 from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.session import SessionDep
+from lib.utils import get_now
+
+INTERRUPTED_BY_RESTART_MESSAGE = "Interrupted by a server restart"
 
 
 def create_upgrade_session(
@@ -51,3 +54,27 @@ def get_active_upgrade_session(session: SessionDep, path: str) -> UpgradeSession
         .order_by(desc(UpgradeSession.created_at))
         .limit(1)
     ).first()
+
+
+def fail_interrupted_upgrade_sessions(session: SessionDep) -> int:
+    """Mark pending/downloading upgrade sessions left behind by a restart as failed."""
+
+    interrupted = session.exec(
+        select(UpgradeSession).where(
+            UpgradeSession.status.in_(
+                [UpgradeSessionStatus.pending, UpgradeSessionStatus.downloading]
+            )
+        )
+    ).all()
+
+    if not interrupted:
+        return 0
+
+    for upgrade_session in interrupted:
+        upgrade_session.status = UpgradeSessionStatus.failed
+        upgrade_session.finished_at = get_now()
+        upgrade_session.error_message = INTERRUPTED_BY_RESTART_MESSAGE
+
+    session.commit()
+
+    return len(interrupted)

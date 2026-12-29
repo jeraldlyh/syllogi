@@ -24,6 +24,7 @@ from db.music_server_user import (
 from db.recommendation import get_recommendations
 from db.session import get_isolated_session
 from db.sync import get_syncs
+from db.upgrade_session import fail_interrupted_upgrade_sessions
 from lib.cron import create_job, scheduler
 from lib.env import get_environment_variable
 from lib.library import trigger_library_sweep
@@ -283,6 +284,14 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     async def startup_event():
         get_environment_variable("AUTH_SECRET_KEY", ignore_error=False)
+
+        with get_isolated_session() as session:
+            interrupted = fail_interrupted_upgrade_sessions(session)
+
+        if interrupted:
+            logger.info(
+                f"Marked {interrupted} interrupted upgrade session(s) as failed"
+            )
 
         scheduler.start()
 
