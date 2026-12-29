@@ -8,7 +8,7 @@ Missing tracks are downloaded automatically via the following providers:
 1. [slskd](https://github.com/slskd/slskd) if `SLSKD_URL` and `SLSKD_API_KEY` are set.
 2. [yt-dlp](https://github.com/yt-dlp/yt-dlp) as a fallback.
 
-Downloaded files are placed in `DOWNLOAD_DIR` and the music server library is rescanned immediately after.
+Downloaded files are placed in `DOWNLOAD_DIR` and the music server library is rescanned immediately after. Cover art is added when a file has none.
 
 <Callout>
 `DOWNLOAD_DIR` should match the library path your music server scans, otherwise downloaded tracks will never show up. See [Configuration](/docs/configuration).
@@ -18,4 +18,4 @@ Downloaded files are placed in `DOWNLOAD_DIR` and the music server library is re
 
 See [Download pipeline](/docs/concepts/downloads-pipeline) for the full flow: slskd first with YouTube fallback, post-download tagging, and file layout.
 
-The dashboard header shows whether slskd is configured and reachable. Non-`flac` files are upgraded to lossless on a later sync when slskd is configured.
+The dashboard header shows whether slskd is configured and reachable. Upgrades to FLAC are started per track from the Library tab; see [Upgrade to FLAC](/docs/features/library#upgrade-to-flac).

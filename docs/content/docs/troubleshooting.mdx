@@ -24,6 +24,13 @@ description: Common failure modes and where to look.
 - The dashboard header shows whether slskd is configured and reachable. Unset `SLSKD_URL`/`SLSKD_API_KEY` means the YouTube fallback applies
 - Unavailable videos and live-only results show as `failed` in Download Activity and session details.
 
+## Upgrade to FLAC is disabled or finds nothing
+
+- The button needs slskd configured and reachable, artist and title tags, and no unsaved changes. It shows the reason when disabled.
+- Matching is strict: the file name must match the title, the path must contain the artist, and the length must be within 10 seconds when known. Unusually named files are skipped.
+- slskd must download into a folder under `DOWNLOAD_DIR` that syllogi can read, otherwise the finished file cannot be found.
+- The upgrade stops if a FLAC already exists at the destination.
+
 ## Play disabled / validation errors
 
 - Sync `Play` is disabled when syncing is turned off for that entry.

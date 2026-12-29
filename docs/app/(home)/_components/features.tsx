@@ -36,7 +36,7 @@ const features = [
   {
     icon: Library,
     title: "Library",
-    body: "Browse the download shelf, retag files, fill in lyrics, and clear out duplicates and empty folders.",
+    body: "Browse the download shelf, retag files, fill in lyrics, edit cover art, upgrade tracks to FLAC, and clear out duplicates and empty folders.",
     href: "/docs/features/library",
   },
 ];
