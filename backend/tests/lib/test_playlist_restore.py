@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,7 +12,6 @@ from lib.playlist_restore import (
     TRACK_INDEX_MAX_ATTEMPTS,
     TRACK_INDEX_RETRY_DELAY_SECONDS,
     PlaylistEntrySnapshot,
-    _restore_playlist,
     restore_playlists,
     snapshot_playlists,
 )
@@ -190,74 +188,7 @@ class TestSnapshotPlaylists:
         assert failed == ["Jellyfin playlists for user 'apple'"]
 
 
-class _PositionPlaylistProvider:
-    supports_safe_entry_removal = True
-    track_ids_change_on_path_change = False
-
-    def __init__(self):
-        self.entries = [["old-A", True], ["old-B", True], ["C", False]]
-
-    async def get_playlist_entries(self, *, playlist_id, owner_id):
-        await asyncio.sleep(0)
-        return [
-            ProviderPlaylistEntry(
-                entry_id=str(index + 1),
-                track_id=track_id,
-                is_missing=is_missing,
-            )
-            for index, (track_id, is_missing) in enumerate(self.entries)
-        ]
-
-    async def remove_playlist_entries(self, *, playlist_id, owner_id, entry_ids):
-        await asyncio.sleep(0)
-        indexes = sorted((int(entry_id) - 1 for entry_id in entry_ids), reverse=True)
-        for index in indexes:
-            self.entries.pop(index)
-
-    async def insert_playlist_entry(self, *, playlist_id, owner_id, track_id, index):
-        await asyncio.sleep(0)
-        self.entries.insert(index, [track_id, False])
-
-
 class TestRestorePlaylists:
-    async def test_concurrent_restores_do_not_remove_wrong_position_entries(
-        self, monkeypatch
-    ):
-        monkeypatch.setattr(
-            "lib.playlist_restore._playlist_lock",
-            asyncio.Lock(),
-        )
-        provider = _PositionPlaylistProvider()
-
-        results = await asyncio.gather(
-            _restore_playlist(
-                provider,
-                playlist_id="pl-1",
-                playlist_name="Daily Mix",
-                owner_id="user-1",
-                indexes=[0],
-                new_track_id="new-A",
-                old_track_id="old-A",
-            ),
-            _restore_playlist(
-                provider,
-                playlist_id="pl-1",
-                playlist_name="Daily Mix",
-                owner_id="user-1",
-                indexes=[1],
-                new_track_id="new-B",
-                old_track_id="old-B",
-            ),
-            return_exceptions=True,
-        )
-
-        assert results == [None, None]
-        assert [track_id for track_id, _ in provider.entries] == [
-            "new-A",
-            "new-B",
-            "C",
-        ]
-
     async def test_navidrome_missing_old_entry_restores_new_between_a_and_b(self):
         provider = _make_provider()
         provider.get_playlist_entries = AsyncMock(

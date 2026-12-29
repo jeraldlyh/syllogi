@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -602,6 +603,64 @@ class TestFormatPlaylistError:
 
 
 class TestUpgradeTrackTask:
+    async def test_waits_for_previous_upgrade_to_restore_playlists(self, monkeypatch):
+        monkeypatch.setattr("lib.download._upgrade_lock", asyncio.Lock())
+        first = _make_upgrade_session(track_name="First", path="First.mp3")
+        second = _make_upgrade_session(track_name="Second", path="Second.mp3")
+        events = []
+        waiting_statuses = []
+
+        with _patch_upgrade_task_mocks(upgrade_session=first) as (
+            session,
+            _upgrade,
+            provider,
+            _sweep,
+            snapshot,
+            restore,
+        ):
+            create_upgrade_session(session, second)
+
+            async def record_snapshot(_provider, *, track_name, **_kwargs):
+                events.append(("snapshot", track_name))
+
+                return snapshot.return_value
+
+            async def record_restore(_provider, _snapshots, *, track_name, **_kwargs):
+                await asyncio.sleep(0)
+                if track_name == "First":
+                    session.refresh(second)
+                    waiting_statuses.append(second.status)
+
+                events.append(("restored", track_name))
+
+                return restore.return_value
+
+            snapshot.side_effect = record_snapshot
+            restore.side_effect = record_restore
+
+            await asyncio.gather(
+                upgrade_track_task(
+                    provider=provider,
+                    upgrade_session_id=first.id,
+                    existing_path=first.path,
+                    duration=300,
+                ),
+                upgrade_track_task(
+                    provider=provider,
+                    upgrade_session_id=second.id,
+                    existing_path=second.path,
+                    duration=300,
+                ),
+            )
+
+        assert events == [
+            ("snapshot", "First"),
+            ("restored", "First"),
+            ("snapshot", "Second"),
+            ("restored", "Second"),
+        ]
+        assert waiting_statuses == [UpgradeSessionStatus.pending]
+
     async def test_marks_completed_on_success(self):
         upgrade_session = _make_upgrade_session()
 

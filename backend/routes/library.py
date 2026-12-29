@@ -810,7 +810,10 @@ async def _upgrade_library_track(
         duration=track.duration,
     )
 
-    return upgrade_session.to_dict()
+    response = upgrade_session.to_dict()
+    session.close()
+
+    return response
 
 
 @router.get(

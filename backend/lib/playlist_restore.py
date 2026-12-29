@@ -12,9 +12,6 @@ TRACK_INDEX_MAX_ATTEMPTS = 6
 TRACK_INDEX_RETRY_DELAY_SECONDS = 10
 
 
-_playlist_lock = asyncio.Lock()
-
-
 class _RestoredAtDifferentPositionError(ProviderError):
     """Raised when the upgraded track was restored, but not at the recorded index."""
 
@@ -63,11 +60,10 @@ async def snapshot_playlists(
 
     for playlist in playlists:
         try:
-            async with _playlist_lock:
-                entries = await provider.get_playlist_entries(
-                    playlist_id=playlist.id,
-                    owner_id=playlist.owner_id,
-                )
+            entries = await provider.get_playlist_entries(
+                playlist_id=playlist.id,
+                owner_id=playlist.owner_id,
+            )
 
             for index, entry in enumerate(entries):
                 if entry.track_id == old_track_id:
@@ -223,69 +219,107 @@ async def _restore_playlist(
     new_track_id: str,
     old_track_id: str,
 ) -> None:
-    async with _playlist_lock:
+    entries = await provider.get_playlist_entries(
+        playlist_id=playlist_id,
+        owner_id=owner_id,
+    )
+
+    if old_track_id and old_track_id != new_track_id:
+        old_entries = [entry for entry in entries if entry.track_id == old_track_id]
+        still_present = [entry for entry in old_entries if not entry.is_missing]
+
+        if still_present:
+            raise ProviderError(
+                f"Old track '{old_track_id}' is still present in playlist "
+                f"'{playlist_name}' and not marked missing; refusing to modify playlist"
+            )
+
+        missing_old_ids = [entry.entry_id for entry in old_entries if entry.is_missing]
+
+        if missing_old_ids and provider.supports_safe_entry_removal:
+            await provider.remove_playlist_entries(
+                playlist_id=playlist_id,
+                owner_id=owner_id,
+                entry_ids=missing_old_ids,
+            )
+            entries = await provider.get_playlist_entries(
+                playlist_id=playlist_id,
+                owner_id=owner_id,
+            )
+
+    finalized: set[int] = set()
+
+    for i, raw_target in enumerate(indexes):
+        if i > 0:
+            entries = await provider.get_playlist_entries(
+                playlist_id=playlist_id,
+                owner_id=owner_id,
+            )
+
+        target = _clamp_index(raw_target, entries)
+        candidates = [
+            position
+            for position, entry in enumerate(entries)
+            if entry.track_id == new_track_id and position not in finalized
+        ]
+
+        if candidates:
+            if target in candidates:
+                finalized.add(target)
+                continue
+
+            if not provider.supports_safe_entry_removal:
+                raise _RestoredAtDifferentPositionError(
+                    f"New track is at a different position in playlist "
+                    f"'{playlist_name}'"
+                )
+
+            chosen = _choose_position(candidates, target)
+            await provider.remove_playlist_entries(
+                playlist_id=playlist_id,
+                owner_id=owner_id,
+                entry_ids=[entries[chosen].entry_id],
+            )
+            entries = await provider.get_playlist_entries(
+                playlist_id=playlist_id,
+                owner_id=owner_id,
+            )
+            target = _clamp_index(raw_target, entries)
+
+            if _is_track_at(entries, target, new_track_id):
+                finalized.add(target)
+                continue
+
+        await provider.insert_playlist_entry(
+            playlist_id=playlist_id,
+            owner_id=owner_id,
+            track_id=new_track_id,
+            index=target,
+        )
         entries = await provider.get_playlist_entries(
             playlist_id=playlist_id,
             owner_id=owner_id,
         )
 
-        if old_track_id and old_track_id != new_track_id:
-            old_entries = [entry for entry in entries if entry.track_id == old_track_id]
-            still_present = [entry for entry in old_entries if not entry.is_missing]
-
-            if still_present:
-                raise ProviderError(
-                    f"Old track '{old_track_id}' is still present in playlist "
-                    f"'{playlist_name}' and not marked missing; refusing to modify playlist"
-                )
-
-            missing_old_ids = [
-                entry.entry_id for entry in old_entries if entry.is_missing
-            ]
-
-            if missing_old_ids and provider.supports_safe_entry_removal:
-                await provider.remove_playlist_entries(
-                    playlist_id=playlist_id,
-                    owner_id=owner_id,
-                    entry_ids=missing_old_ids,
-                )
-                entries = await provider.get_playlist_entries(
-                    playlist_id=playlist_id,
-                    owner_id=owner_id,
-                )
-
-        finalized: set[int] = set()
-
-        for i, raw_target in enumerate(indexes):
-            if i > 0:
-                entries = await provider.get_playlist_entries(
-                    playlist_id=playlist_id,
-                    owner_id=owner_id,
-                )
-
-            target = _clamp_index(raw_target, entries)
-            candidates = [
+        if not _is_track_at(entries, target, new_track_id):
+            retry_candidates = [
                 position
                 for position, entry in enumerate(entries)
                 if entry.track_id == new_track_id and position not in finalized
             ]
 
-            if candidates:
-                if target in candidates:
-                    finalized.add(target)
-                    continue
+            if retry_candidates and not provider.supports_safe_entry_removal:
+                raise _RestoredAtDifferentPositionError(
+                    f"New track is at a different position in playlist "
+                    f"'{playlist_name}'"
+                )
 
-                if not provider.supports_safe_entry_removal:
-                    raise _RestoredAtDifferentPositionError(
-                        f"New track is at a different position in playlist "
-                        f"'{playlist_name}'"
-                    )
-
-                chosen = _choose_position(candidates, target)
+            if retry_candidates:
+                retry_position = _choose_position(retry_candidates, target)
                 await provider.remove_playlist_entries(
                     playlist_id=playlist_id,
                     owner_id=owner_id,
-                    entry_ids=[entries[chosen].entry_id],
+                    entry_ids=[entries[retry_position].entry_id],
                 )
                 entries = await provider.get_playlist_entries(
                     playlist_id=playlist_id,
@@ -293,76 +327,35 @@ async def _restore_playlist(
                 )
                 target = _clamp_index(raw_target, entries)
 
-                if _is_track_at(entries, target, new_track_id):
-                    finalized.add(target)
-                    continue
-
-            await provider.insert_playlist_entry(
-                playlist_id=playlist_id,
-                owner_id=owner_id,
-                track_id=new_track_id,
-                index=target,
-            )
-            entries = await provider.get_playlist_entries(
-                playlist_id=playlist_id,
-                owner_id=owner_id,
-            )
+            if not _is_track_at(entries, target, new_track_id):
+                await provider.insert_playlist_entry(
+                    playlist_id=playlist_id,
+                    owner_id=owner_id,
+                    track_id=new_track_id,
+                    index=target,
+                )
+                entries = await provider.get_playlist_entries(
+                    playlist_id=playlist_id,
+                    owner_id=owner_id,
+                )
 
             if not _is_track_at(entries, target, new_track_id):
-                retry_candidates = [
-                    position
-                    for position, entry in enumerate(entries)
-                    if entry.track_id == new_track_id and position not in finalized
-                ]
-
-                if retry_candidates and not provider.supports_safe_entry_removal:
+                if any(entry.track_id == new_track_id for entry in entries):
                     raise _RestoredAtDifferentPositionError(
                         f"New track is at a different position in playlist "
                         f"'{playlist_name}'"
                     )
 
-                if retry_candidates:
-                    retry_position = _choose_position(retry_candidates, target)
-                    await provider.remove_playlist_entries(
-                        playlist_id=playlist_id,
-                        owner_id=owner_id,
-                        entry_ids=[entries[retry_position].entry_id],
-                    )
-                    entries = await provider.get_playlist_entries(
-                        playlist_id=playlist_id,
-                        owner_id=owner_id,
-                    )
-                    target = _clamp_index(raw_target, entries)
-
-                if not _is_track_at(entries, target, new_track_id):
-                    await provider.insert_playlist_entry(
-                        playlist_id=playlist_id,
-                        owner_id=owner_id,
-                        track_id=new_track_id,
-                        index=target,
-                    )
-                    entries = await provider.get_playlist_entries(
-                        playlist_id=playlist_id,
-                        owner_id=owner_id,
-                    )
-
-                if not _is_track_at(entries, target, new_track_id):
-                    if any(entry.track_id == new_track_id for entry in entries):
-                        raise _RestoredAtDifferentPositionError(
-                            f"New track is at a different position in playlist "
-                            f"'{playlist_name}'"
-                        )
-
-                    raise ProviderError(
-                        f"New track is not at index {target} in playlist "
-                        f"'{playlist_name}' after insert"
-                    )
-
-            finalized.add(target)
-
-        for target in finalized:
-            if not _is_track_at(entries, target, new_track_id):
                 raise ProviderError(
                     f"New track is not at index {target} in playlist "
-                    f"'{playlist_name}' after restore"
+                    f"'{playlist_name}' after insert"
                 )
+
+        finalized.add(target)
+
+    for target in finalized:
+        if not _is_track_at(entries, target, new_track_id):
+            raise ProviderError(
+                f"New track is not at index {target} in playlist "
+                f"'{playlist_name}' after restore"
+            )

@@ -176,6 +176,7 @@ class TestUpgradeLibraryTrack:
         assert response["artist_name"] == "Artist"
         assert response["track_name"] == "Track"
         assert response["album_name"] == "Album"
+        assert session.in_transaction() is False
         session_id = uuid.UUID(response["id"])
         stored = get_upgrade_session_by_id(session, session_id)
         assert stored is not None
