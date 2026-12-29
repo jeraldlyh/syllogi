@@ -1,5 +1,6 @@
 import { TrackFormatBadge } from "@/components/common/track-format-badge";
 import { Text } from "@/components/common/text";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -466,9 +467,18 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
             <Text mono muted className="mt-1 truncate" value={detail.path} />
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <TrackFormatBadge format={detail.format} />
-              <span className="font-mono text-xs text-muted-foreground">
-                {formatClock(detail.duration)} | {formatSize(detail.size)}
-              </span>
+              <Badge
+                variant="outline"
+                className="whitespace-nowrap border-border font-mono text-xs uppercase text-muted-foreground"
+              >
+                {formatClock(detail.duration)}
+              </Badge>
+              <Badge
+                variant="outline"
+                className="whitespace-nowrap border-border font-mono text-xs uppercase text-muted-foreground"
+              >
+                {formatSize(detail.size)}
+              </Badge>
             </div>
             {detail.format !== "flac" && (
               <div className="mt-2 md:hidden">
