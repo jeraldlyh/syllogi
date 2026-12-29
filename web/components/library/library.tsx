@@ -30,7 +30,7 @@ import {
 import { useUpgradeSessions } from "@/hooks/useUpgradeSessions";
 import { cn } from "@/lib/utils";
 import { FileAudio, Loader2, RefreshCw, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LibraryDuplicates } from "./library-duplicates";
 import { LibraryEditor } from "./library-editor";
 import { LibraryEmptyFolders } from "./library-empty-folders";
@@ -144,15 +144,21 @@ export const Library = () => {
     order,
   );
   const { data: upgrades } = useUpgradeSessions();
-  const completedUpgrades = upgrades
-    ?.filter((upgrade) => upgrade.status === "completed")
-    .map((upgrade) => upgrade.id)
-    .join();
+  const seenUpgrades = useRef<Set<string> | null>(null);
   const FilterActivityIcon = isLoading ? Loader2 : Search;
 
   useEffect(() => {
-    if (completedUpgrades) refresh();
-  }, [completedUpgrades, refresh]);
+    if (!upgrades) return;
+
+    const seen = seenUpgrades.current;
+    const completed = upgrades
+      .filter((upgrade) => upgrade.status === "completed")
+      .map((upgrade) => upgrade.id);
+
+    seenUpgrades.current = new Set([...(seen ?? []), ...completed]);
+
+    if (seen && completed.some((id) => !seen.has(id))) refresh();
+  }, [upgrades, refresh]);
 
   useEffect(() => {
     if (!data) return;
