@@ -789,13 +789,13 @@ async def _upgrade_library_track(
             detail="slskd is not reachable",
         )
 
-    active_session = get_active_upgrade_session(session, item.path)
+    active_session = get_active_upgrade_session(session, track.path)
 
     if active_session:
         return active_session.to_dict()
 
     upgrade_session = UpgradeSession(
-        path=item.path,
+        path=track.path,
         artist_name=track.artist,
         track_name=track.title,
         album_name=track.album,

@@ -214,6 +214,28 @@ class TestUpgradeLibraryTrack:
         assert len(library_routes._get_upgrade_sessions(session=session)) == 1
         task.assert_not_awaited()
 
+    async def test_uses_canonical_track_path(self, monkeypatch, session: Session):
+        track = _make_library_track(path="Artist/Album/Track.mp3")
+        _patch_upgrade_route(monkeypatch, track=track)
+
+        response = await library_routes._upgrade_library_track(
+            session=session,
+            item=UpgradeTrackRequest(path="Artist/Album/../Album/Track.mp3"),
+            background_tasks=BackgroundTasks(),
+        )
+        stored = get_upgrade_session_by_id(session, uuid.UUID(response["id"]))
+
+        assert response["path"] == "Artist/Album/Track.mp3"
+        assert stored is not None
+        assert stored.path == "Artist/Album/Track.mp3"
+
+        second = await library_routes._upgrade_library_track(
+            session=session,
+            item=UpgradeTrackRequest(path="Artist/Album/Track.mp3"),
+            background_tasks=BackgroundTasks(),
+        )
+        assert second["id"] == response["id"]
+
 
 def _create_session(session: Session, **overrides) -> UpgradeSession:
     defaults = {
