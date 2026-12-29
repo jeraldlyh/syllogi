@@ -127,6 +127,11 @@ async def download_cover_art(url: str) -> tuple[bytes, str]:
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="Cover art download timed out",
         )
+    except httpx.InvalidURL:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cover art URL is not valid",
+        )
     except httpx.HTTPError as e:
         logger.warning(f"Failed to download cover art from {url}: {e}")
         raise HTTPException(

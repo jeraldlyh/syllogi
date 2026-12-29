@@ -70,6 +70,15 @@ class TestDownloadCoverArtRedirects:
         assert exc_info.value.detail == "Too many cover art redirects"
 
 
+class TestDownloadCoverArtInvalidURL:
+    async def test_returns_400_for_invalid_url(self):
+        with pytest.raises(HTTPException) as exc_info:
+            await download_cover_art("https://coverartarchive.org:bad/front")
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Cover art URL is not valid"
+
+
 class TestDownloadCoverArtTimeout:
     @respx.mock
     async def test_returns_504_when_download_exceeds_absolute_timeout(
