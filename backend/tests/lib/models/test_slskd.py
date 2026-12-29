@@ -537,6 +537,124 @@ class TestSlskdSearchFile:
             is True
         )
 
+    @pytest.mark.parametrize(
+        ("filename", "artist_name", "track_name"),
+        [
+            ("Music\\Unrelated Performer\\America.flac", "America", "America"),
+            ("Music\\Air Supply\\Best\\01 - Lost.flac", "Air", "Lost"),
+        ],
+    )
+    def test_lossless_only_rejects_artist_substring_of_component(
+        self, filename, artist_name, track_name
+    ):
+        file = _make_search_file(filename=filename, length=200)
+
+        assert (
+            file.is_matching(
+                artist_name=artist_name,
+                track_name=track_name,
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+
+    @pytest.mark.parametrize(
+        ("filename", "artist_name", "track_name"),
+        [
+            ("Music\\America\\Hits\\01 - America.flac", "America", "America"),
+            ("America - America.flac", "America", "America"),
+            (
+                "The Weeknd - After Hours (2020) [FLAC]\\03 - Blinding Lights.flac",
+                "The Weeknd",
+                "Blinding Lights",
+            ),
+            (
+                "Music\\Simon & Garfunkel\\Greatest Hits\\01 - The Sound of Silence.flac",
+                "Simon & Garfunkel",
+                "The Sound of Silence",
+            ),
+            (
+                "Music\\Simon & Garfunkel\\Greatest Hits\\01 - The Sound of Silence.flac",
+                "Simon",
+                "The Sound of Silence",
+            ),
+            (
+                "Music\\The Weeknd (2020)\\After Hours [FLAC]\\03 - Blinding Lights.flac",
+                "The Weeknd",
+                "Blinding Lights",
+            ),
+            (
+                "Music\\01. The Weeknd\\After Hours\\03 - Blinding Lights.flac",
+                "The Weeknd",
+                "Blinding Lights",
+            ),
+            ("Music\\Artist (feat. X)\\Album\\03 - Title.flac", "Artist", "Title"),
+            ("Music\\A\\Album\\01 - Song.flac", "A feat. B", "Song"),
+            ("Music\\A & B\\Album\\01 - Song.flac", "A", "Song"),
+            ("Music\\A & B\\Album\\01 - Song.flac", "B", "Song"),
+        ],
+    )
+    def test_lossless_only_accepts_artist_components(
+        self, filename, artist_name, track_name
+    ):
+        file = _make_search_file(filename=filename, length=200)
+
+        assert (
+            file.is_matching(
+                artist_name=artist_name,
+                track_name=track_name,
+                duration=200,
+                lossless_only=True,
+            )
+            is True
+        )
+
+    @pytest.mark.parametrize(
+        ("filename", "artist_name", "track_name"),
+        [
+            (
+                "Music\\Simon\\Greatest Hits\\01 - The Sound of Silence.flac",
+                "Simon & Garfunkel",
+                "The Sound of Silence",
+            ),
+            (
+                "Music\\AC\\Back in Black\\01 - Back in Black.flac",
+                "AC/DC",
+                "Back in Black",
+            ),
+            (
+                "Music\\DC\\Back in Black\\01 - Back in Black.flac",
+                "AC/DC",
+                "Back in Black",
+            ),
+            (
+                "Music\\Fire\\Earth\\01 - September.flac",
+                "Earth, Wind & Fire",
+                "September",
+            ),
+            (
+                "Music\\Garfunkel & Oates\\Album\\01 - Song.flac",
+                "Simon & Garfunkel",
+                "Song",
+            ),
+        ],
+    )
+    def test_lossless_only_rejects_artist_credit_parts(
+        self, filename, artist_name, track_name
+    ):
+        file = _make_search_file(filename=filename, length=200)
+
+        assert (
+            file.is_matching(
+                artist_name=artist_name,
+                track_name=track_name,
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+
     def test_non_lossless_matching_remains_permissive(self):
         file = _make_search_file(
             filename="Music\\The Weeknd\\After Hours\\03 - Hardest To Love.flac",

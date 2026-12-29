@@ -1,5 +1,7 @@
 from typing import cast
 
+import pytest
+
 from lib.models.common import ExternalTrack, ResolvedTrack
 from lib.models.provider import ProviderTrack
 from lib.providers.playlist.base import MusicPlaylistProvider
@@ -395,6 +397,176 @@ class TestFindTrackStrict:
         result = await find_track(
             provider=cast(MusicPlaylistProvider, provider),
             artist_name="Adele",
+            track_name="Hello",
+            album_name="25",
+            year="",
+            duration=295,
+            strict=True,
+        )
+
+        assert result.id == "track-1"
+
+    @pytest.mark.parametrize(
+        "server_artist",
+        ["Chairlift", "Air Supply"],
+    )
+    async def test_rejects_artist_substring(self, server_artist):
+        provider = FakeProvider(
+            [
+                _make_track(
+                    track_name="Hello",
+                    album_name="25",
+                    artists=[server_artist],
+                    duration_ticks=295 * 10_000_000,
+                )
+            ]
+        )
+
+        result = await find_track(
+            provider=cast(MusicPlaylistProvider, provider),
+            artist_name="Air",
+            track_name="Hello",
+            album_name="25",
+            year="",
+            duration=295,
+            strict=True,
+        )
+
+        assert result.is_not_found()
+
+    @pytest.mark.parametrize(
+        "artist",
+        ["Earth, Wind & Fire", "AC/DC", "Simon & Garfunkel"],
+    )
+    async def test_accepts_full_artist_credit_equality(self, artist):
+        provider = FakeProvider(
+            [
+                _make_track(
+                    track_name="Hello",
+                    album_name="25",
+                    artists=[artist],
+                    duration_ticks=295 * 10_000_000,
+                )
+            ]
+        )
+
+        result = await find_track(
+            provider=cast(MusicPlaylistProvider, provider),
+            artist_name=artist,
+            track_name="Hello",
+            album_name="25",
+            year="",
+            duration=295,
+            strict=True,
+        )
+
+        assert result.id == "track-1"
+
+    @pytest.mark.parametrize(
+        ("artist_name", "server_artists"),
+        [
+            ("Simon & Garfunkel", ["Garfunkel & Oates"]),
+            ("Earth, Wind & Fire", ["Fire"]),
+            ("AC/DC", ["DC"]),
+        ],
+    )
+    async def test_rejects_artist_credit_parts_matching_server_parts(
+        self, artist_name, server_artists
+    ):
+        provider = FakeProvider(
+            [
+                _make_track(
+                    track_name="Hello",
+                    album_name="25",
+                    artists=server_artists,
+                    duration_ticks=295 * 10_000_000,
+                )
+            ]
+        )
+
+        result = await find_track(
+            provider=cast(MusicPlaylistProvider, provider),
+            artist_name=artist_name,
+            track_name="Hello",
+            album_name="25",
+            year="",
+            duration=295,
+            strict=True,
+        )
+
+        assert result.is_not_found()
+
+    @pytest.mark.parametrize(
+        ("artist_name", "server_artists"),
+        [
+            ("A feat. B", ["A"]),
+            ("A", ["A & B"]),
+            ("B", ["A & B"]),
+            ("A & B", ["A", "B"]),
+            ("A", ["A", "B"]),
+        ],
+    )
+    async def test_accepts_shared_artist_credit_rule(self, artist_name, server_artists):
+        provider = FakeProvider(
+            [
+                _make_track(
+                    track_name="Hello",
+                    album_name="25",
+                    artists=server_artists,
+                    duration_ticks=295 * 10_000_000,
+                )
+            ]
+        )
+
+        result = await find_track(
+            provider=cast(MusicPlaylistProvider, provider),
+            artist_name=artist_name,
+            track_name="Hello",
+            album_name="25",
+            year="",
+            duration=295,
+            strict=True,
+        )
+
+        assert result.id == "track-1"
+
+    async def test_accepts_complete_joined_credit_part_on_either_side(self):
+        provider = FakeProvider(
+            [
+                _make_track(
+                    track_name="Hello",
+                    album_name="25",
+                    artists=["Adele & Someone Else"],
+                    duration_ticks=295 * 10_000_000,
+                )
+            ]
+        )
+
+        result = await find_track(
+            provider=cast(MusicPlaylistProvider, provider),
+            artist_name="Adele",
+            track_name="Hello",
+            album_name="25",
+            year="",
+            duration=295,
+            strict=True,
+        )
+
+        assert result.id == "track-1"
+
+        provider = FakeProvider(
+            [
+                _make_track(
+                    track_name="Hello",
+                    album_name="25",
+                    artists=["Adele"],
+                    duration_ticks=295 * 10_000_000,
+                )
+            ]
+        )
+        result = await find_track(
+            provider=cast(MusicPlaylistProvider, provider),
+            artist_name="Adele feat. Someone Else",
             track_name="Hello",
             album_name="25",
             year="",

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from lib.track import normalize
+from lib.track import FEAT_CREDIT_SEPARATORS, artist_matches_credit, normalize
 
 
 def _starts_with_feat_word(text: str) -> bool:
@@ -155,6 +155,76 @@ def _strip_track_prefix(text: str, durations_known: bool) -> str:
     return value
 
 
+def _strip_trailing_brackets(text: str) -> str:
+    value = text.strip()
+
+    while value:
+        if value.endswith(")"):
+            start = value.rfind("(")
+        elif value.endswith("]"):
+            start = value.rfind("[")
+        else:
+            break
+
+        if start <= 0:
+            break
+
+        value = value[:start].rstrip()
+
+    return value
+
+
+def _component_matches_artist(
+    component: str, artist_names: list[str], durations_known: bool
+) -> bool:
+    pending = [component.strip()]
+    seen: set[str] = set()
+
+    while pending:
+        value = pending.pop()
+        if not value or value in seen:
+            continue
+
+        seen.add(value)
+        if any(
+            artist_matches_credit(
+                artist,
+                value,
+                first_part_separators=FEAT_CREDIT_SEPARATORS,
+            )
+            for artist in artist_names
+        ):
+            return True
+
+        without_brackets = _strip_trailing_brackets(value)
+        if without_brackets != value:
+            pending.append(without_brackets)
+
+        without_prefix = _strip_track_prefix(value, durations_known)
+        if without_prefix != value:
+            pending.append(without_prefix)
+
+    return False
+
+
+def _artist_components(
+    filename: str, basename: str, excluded_stem_indexes: set[int]
+) -> list[str]:
+    directories = [part for part in filename.replace("\\", "/").split("/")[:-1] if part]
+    components = [
+        candidate.strip()
+        for directory in directories
+        for candidate in [directory, *directory.split(" - ")]
+        if candidate.strip()
+    ]
+    components.extend(
+        part.strip()
+        for index, part in enumerate(Path(basename).stem.split(" - "))
+        if index not in excluded_stem_indexes and part.strip()
+    )
+    return components
+
+
 def _normalize_segment(text: str) -> str:
     return normalize(_strip_bracketed_feat(text))
 
@@ -275,41 +345,45 @@ def _is_recognized_prefix(
     return False
 
 
-def _title_matches_basename(
+def _matching_title_stem_indexes(
     track_name: str,
     basename: str,
     *,
     artist_names: list[str],
     album_name: str,
     durations_known: bool,
-) -> bool:
+) -> set[int] | None:
     normalized_title = normalize(_strip_bracketed_feat(track_name))
     if not normalized_title:
-        return False
+        return None
 
     normalized_album = normalize(album_name) if album_name else ""
     stem = Path(basename).stem
-    variants: set[str] = set()
+    parts = stem.split(" - ")
+    matched_indexes: set[int] = set()
 
-    def add_variant(value: str) -> None:
+    def add_variant(value: str, indexes: range) -> None:
         value = value.strip()
         if not value:
             return
 
-        variants.add(normalize(value))
+        candidates = {normalize(value)}
         bracketed = _strip_bracketed_feat(value)
         if bracketed != value:
-            variants.add(normalize(bracketed))
+            candidates.add(normalize(bracketed))
 
         for base in {value, bracketed}:
             stripped = _strip_trailing_feat_file(base)
             if stripped != base:
-                variants.add(normalize(stripped))
+                candidates.add(normalize(stripped))
 
-    add_variant(stem)
-    add_variant(_strip_track_prefix(stem, durations_known))
+        if normalized_title in candidates:
+            matched_indexes.update(indexes)
 
-    parts = stem.split(" - ")
+    all_indexes = range(len(parts))
+    add_variant(stem, all_indexes)
+    add_variant(_strip_track_prefix(stem, durations_known), all_indexes)
+
     for index in range(1, len(parts)):
         if not _is_recognized_prefix(
             parts[:index], artist_names, normalized_album, durations_known
@@ -317,10 +391,11 @@ def _title_matches_basename(
             continue
 
         suffix = " - ".join(parts[index:]).strip()
-        add_variant(suffix)
-        add_variant(_strip_track_prefix(suffix, durations_known))
+        indexes = range(index, len(parts))
+        add_variant(suffix, indexes)
+        add_variant(_strip_track_prefix(suffix, durations_known), indexes)
 
-    return normalized_title in variants
+    return matched_indexes if matched_indexes else None
 
 
 @dataclass
@@ -418,24 +493,27 @@ class SlskdSearchFile:
             return False
 
         if lossless_only:
-            normalized_filename = normalize(self.filename)
             artists = [artist_name]
             if artist_alias:
                 artists.append(artist_alias)
 
-            if not any(
-                normalize(artist) and normalize(artist) in normalized_filename
-                for artist in artists
-            ):
-                return False
-
             basename = self.filename.replace("\\", "/").rsplit("/", 1)[-1]
-            return _title_matches_basename(
+            durations_known = bool(duration and self.length)
+            matched_title_indexes = _matching_title_stem_indexes(
                 track_name,
                 basename,
                 artist_names=artists,
                 album_name=album_name,
-                durations_known=bool(duration and self.length),
+                durations_known=durations_known,
+            )
+            if matched_title_indexes is None:
+                return False
+
+            return any(
+                _component_matches_artist(component, artists, durations_known)
+                for component in _artist_components(
+                    self.filename, basename, matched_title_indexes
+                )
             )
 
         normalized_filename = normalize(self.filename)

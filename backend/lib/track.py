@@ -15,6 +15,22 @@ from lib.utils import get_clean_name
 logger = logging.getLogger(__name__)
 
 
+CREDIT_SEPARATORS = (
+    ",",
+    ";",
+    "/",
+    "•",
+    "&",
+    " and ",
+    " x ",
+    "feat.",
+    "ft.",
+    "featuring",
+    " with ",
+)
+FEAT_CREDIT_SEPARATORS = ("feat.", "ft.", "featuring", " with ")
+
+
 def normalize(text: str) -> str:
     """Normalize a name for comparison."""
 
@@ -24,6 +40,57 @@ def normalize(text: str) -> str:
     # ).sub("", text)
     text = get_clean_name(name=text)
     return text.casefold().strip()
+
+
+def _split_credit_parts(text: str, separators: tuple[str, ...]) -> list[str]:
+    value = text.casefold()
+
+    for separator in separators:
+        value = value.replace(separator, "\x00")
+
+    parts = [normalize(part) for part in value.split("\x00")]
+    return [part for part in parts if part]
+
+
+def split_artist_credits(text: str) -> list[str]:
+    """Split a joined artist credit into normalized artist names."""
+
+    return _split_credit_parts(text, CREDIT_SEPARATORS)
+
+
+def artist_matches_credit(
+    artist_name: str,
+    credit: str,
+    *,
+    first_part_separators: tuple[str, ...] = CREDIT_SEPARATORS,
+) -> bool:
+    """Check an artist name against one server credit or path component."""
+
+    normalized_artist = normalize(artist_name)
+    normalized_credit = normalize(credit)
+    if not normalized_artist or not normalized_credit:
+        return False
+
+    if normalized_artist == normalized_credit:
+        return True
+
+    if normalized_artist in split_artist_credits(credit):
+        return True
+
+    first_part = _split_credit_parts(artist_name, first_part_separators)
+    return bool(first_part and first_part[0] == normalized_credit)
+
+
+def _artist_credit_matches(artist_name: str, server_artists: list[str]) -> bool:
+    normalized_artist = normalize(artist_name)
+    if not normalized_artist:
+        return True
+
+    if any(artist_matches_credit(artist_name, artist) for artist in server_artists):
+        return True
+
+    joined_credit = normalize(" ".join(server_artists))
+    return bool(joined_credit and normalized_artist == joined_credit)
 
 
 def _similarity_score(a: str, b: str) -> float:
@@ -94,21 +161,8 @@ def _is_strict_match(
     if normalize(track.track_name) != normalize(track_name):
         return False
 
-    normalized_artist = normalize(artist_name)
-    if normalized_artist:
-        server_artists = [normalize(artist) for artist in track.artists]
-        server_artists.append(normalize(" ".join(track.artists)))
-
-        if not any(
-            server_artist
-            and (
-                server_artist == normalized_artist
-                or normalized_artist in server_artist
-                or server_artist in normalized_artist
-            )
-            for server_artist in server_artists
-        ):
-            return False
+    if not _artist_credit_matches(artist_name, track.artists):
+        return False
 
     if (
         album_name
