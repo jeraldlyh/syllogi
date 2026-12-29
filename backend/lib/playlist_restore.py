@@ -1,11 +1,15 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 
-from lib.models.provider import ProviderError, ProviderPlaylistEntry
+from lib.models.provider import ProviderError, ProviderPlaylistEntry, ProviderTrack
 from lib.providers.playlist.base import MusicPlaylistProvider
 from lib.track import find_track
 
 logger = logging.getLogger(__name__)
+
+TRACK_INDEX_MAX_ATTEMPTS = 6
+TRACK_INDEX_RETRY_DELAY_SECONDS = 10
 
 
 class _RestoredAtDifferentPositionError(ProviderError):
@@ -27,7 +31,7 @@ async def snapshot_playlists(
     track_name: str,
     album_name: str,
     duration: int,
-) -> tuple[str | None, list[PlaylistEntrySnapshot]]:
+) -> tuple[str | None, list[PlaylistEntrySnapshot], list[str]]:
     """Record where a track sits in every music server playlist before an upgrade replaces it."""
 
     old_track = await find_track(
@@ -37,10 +41,11 @@ async def snapshot_playlists(
         album_name=album_name,
         year="",
         duration=duration,
+        strict=True,
     )
 
     if old_track.is_not_found():
-        return None, []
+        return None, [], []
 
     old_track_id = old_track.id
     logger.info(
@@ -48,8 +53,10 @@ async def snapshot_playlists(
         f"'{old_track.album_name}' / '{old_track.track_name}' (id={old_track_id})"
     )
     snapshots: list[PlaylistEntrySnapshot] = []
+    playlists = await provider.get_all_playlists()
+    failed_playlists: list[str] = list(getattr(playlists, "failures", []))
 
-    for playlist in await provider.get_all_playlists():
+    for playlist in playlists:
         try:
             entries = await provider.get_playlist_entries(
                 playlist_id=playlist.id,
@@ -68,9 +75,48 @@ async def snapshot_playlists(
                     )
         except Exception:
             logger.exception(f"Failed to snapshot playlist '{playlist.name}'")
+            failed_playlists.append(playlist.name)
             continue
 
-    return old_track_id, snapshots
+    return old_track_id, snapshots, list(dict.fromkeys(failed_playlists))
+
+
+async def _find_upgraded_track(
+    provider: MusicPlaylistProvider,
+    *,
+    old_track_id: str,
+    artist_name: str,
+    track_name: str,
+    album_name: str,
+    duration: int,
+) -> ProviderTrack | None:
+    for attempt in range(1, TRACK_INDEX_MAX_ATTEMPTS + 1):
+        try:
+            new_track = await find_track(
+                provider=provider,
+                artist_name=artist_name,
+                track_name=track_name,
+                album_name=album_name,
+                year="",
+                duration=duration,
+                strict=True,
+            )
+        except Exception:
+            if attempt == TRACK_INDEX_MAX_ATTEMPTS:
+                raise
+
+            await asyncio.sleep(TRACK_INDEX_RETRY_DELAY_SECONDS)
+            continue
+
+        if not new_track.is_not_found():
+            same_old_id = bool(old_track_id) and new_track.id == old_track_id
+            if not (provider.track_ids_change_on_path_change is True and same_old_id):
+                return new_track
+
+        if attempt < TRACK_INDEX_MAX_ATTEMPTS:
+            await asyncio.sleep(TRACK_INDEX_RETRY_DELAY_SECONDS)
+
+    return None
 
 
 async def restore_playlists(
@@ -88,16 +134,16 @@ async def restore_playlists(
     if not snapshots:
         return 0, []
 
-    new_track = await find_track(
-        provider=provider,
+    new_track = await _find_upgraded_track(
+        provider,
+        old_track_id=old_track_id,
         artist_name=artist_name,
         track_name=track_name,
         album_name=album_name,
-        year="",
         duration=duration,
     )
 
-    if new_track.is_not_found():
+    if not new_track:
         return 0, list(dict.fromkeys(snapshot.playlist_name for snapshot in snapshots))
 
     new_track_id = new_track.id

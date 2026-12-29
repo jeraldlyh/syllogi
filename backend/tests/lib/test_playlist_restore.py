@@ -1,11 +1,16 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from lib.models.provider import (
     ProviderPlaylist,
     ProviderPlaylistEntry,
+    ProviderPlaylistListing,
     ProviderTrack,
 )
 from lib.playlist_restore import (
+    TRACK_INDEX_MAX_ATTEMPTS,
+    TRACK_INDEX_RETRY_DELAY_SECONDS,
     PlaylistEntrySnapshot,
     restore_playlists,
     snapshot_playlists,
@@ -89,7 +94,7 @@ class TestSnapshotPlaylists:
             "lib.playlist_restore.find_track",
             AsyncMock(return_value=_make_track("old-track")),
         ) as find_track:
-            old_id, snapshots = await snapshot_playlists(
+            old_id, snapshots, failed = await snapshot_playlists(
                 provider,
                 artist_name="Artist",
                 track_name="Song",
@@ -98,6 +103,7 @@ class TestSnapshotPlaylists:
             )
 
         assert old_id == "old-track"
+        assert failed == ["Broken"]
         assert find_track.await_args.kwargs == {
             "provider": provider,
             "artist_name": "Artist",
@@ -105,6 +111,7 @@ class TestSnapshotPlaylists:
             "album_name": "Album",
             "year": "",
             "duration": 300,
+            "strict": True,
         }
         assert [
             call.kwargs for call in provider.get_playlist_entries.await_args_list
@@ -135,7 +142,7 @@ class TestSnapshotPlaylists:
             "lib.playlist_restore.find_track",
             AsyncMock(return_value=_make_track("")),
         ):
-            old_id, snapshots = await snapshot_playlists(
+            old_id, snapshots, failed = await snapshot_playlists(
                 provider,
                 artist_name="Artist",
                 track_name="Song",
@@ -145,8 +152,37 @@ class TestSnapshotPlaylists:
 
         assert old_id is None
         assert snapshots == []
+        assert failed == []
         provider.get_all_playlists.assert_not_awaited()
         provider.get_playlist_entries.assert_not_awaited()
+
+    async def test_returns_playlist_listing_failures(self):
+        provider = _make_provider()
+        provider.get_all_playlists = AsyncMock(
+            return_value=ProviderPlaylistListing(
+                [ProviderPlaylist(id="pl-1", name="Daily Mix", owner_id="user-1")],
+                ["Jellyfin playlists for user 'apple'"],
+            )
+        )
+        provider.get_playlist_entries = AsyncMock(
+            return_value=[_entry("1", "old-track")]
+        )
+
+        with patch(
+            "lib.playlist_restore.find_track",
+            AsyncMock(return_value=_make_track("old-track")),
+        ):
+            old_id, snapshots, failed = await snapshot_playlists(
+                provider,
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert old_id == "old-track"
+        assert len(snapshots) == 1
+        assert failed == ["Jellyfin playlists for user 'apple'"]
 
 
 class TestRestorePlaylists:
@@ -746,9 +782,12 @@ class TestRestorePlaylists:
     async def test_marks_all_failed_when_new_track_not_found(self):
         provider = _make_provider()
 
-        with patch(
-            "lib.playlist_restore.find_track",
-            AsyncMock(return_value=_make_track("")),
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(return_value=_make_track("")),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
         ):
             restored, failed = await restore_playlists(
                 provider,
@@ -770,7 +809,188 @@ class TestRestorePlaylists:
 
         assert restored == 0
         assert failed == ["Daily Mix", "Discover Weekly"]
+        assert find_track.await_count == TRACK_INDEX_MAX_ATTEMPTS
+        assert sleep.await_count == TRACK_INDEX_MAX_ATTEMPTS - 1
         provider.get_playlist_entries.assert_not_awaited()
+
+    async def test_retries_until_new_track_is_indexed(self):
+        provider = _make_provider()
+        provider.get_playlist_entries = AsyncMock(
+            side_effect=[
+                [_entry("1", "track-a"), _entry("2", "new-track")],
+            ]
+        )
+
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(side_effect=[_make_track(""), _make_track("new-track")]),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
+        ):
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert restored == 1
+        assert failed == []
+        assert find_track.await_count == 2
+        assert TRACK_INDEX_MAX_ATTEMPTS == 6
+        assert TRACK_INDEX_RETRY_DELAY_SECONDS == 10
+        sleep.assert_awaited_once_with(10)
+
+    async def test_retries_after_transient_lookup_exception(self):
+        provider = _make_provider()
+        provider.get_playlist_entries = AsyncMock(
+            return_value=[_entry("1", "track-a"), _entry("2", "new-track")]
+        )
+
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(
+                    side_effect=[
+                        RuntimeError("transient lookup failure"),
+                        _make_track("new-track"),
+                    ]
+                ),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
+        ):
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert restored == 1
+        assert failed == []
+        assert find_track.await_count == 2
+        sleep.assert_awaited_once_with(TRACK_INDEX_RETRY_DELAY_SECONDS)
+
+    async def test_raises_lookup_exception_after_last_attempt(self):
+        provider = _make_provider()
+
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(side_effect=RuntimeError("persistent failure")),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
+            pytest.raises(RuntimeError, match="persistent failure"),
+        ):
+            await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert find_track.await_count == 6
+        assert sleep.await_count == 5
+
+    async def test_jellyfin_retries_when_search_returns_old_track_id(self):
+        provider = _make_provider()
+        provider.track_ids_change_on_path_change = True
+        provider.get_playlist_entries = AsyncMock(
+            return_value=[_entry("1", "track-a"), _entry("2", "new-track")]
+        )
+
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(
+                    side_effect=[
+                        _make_track("old-track"),
+                        _make_track("new-track"),
+                    ]
+                ),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
+        ):
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert restored == 1
+        assert failed == []
+        assert find_track.await_count == 2
+        sleep.assert_awaited_once()
+
+    async def test_jellyfin_reports_failure_when_old_track_id_persists(self):
+        provider = _make_provider()
+        provider.track_ids_change_on_path_change = True
+
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(return_value=_make_track("old-track")),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
+        ):
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert restored == 0
+        assert failed == ["Daily Mix"]
+        assert find_track.await_count == TRACK_INDEX_MAX_ATTEMPTS
+        assert sleep.await_count == TRACK_INDEX_MAX_ATTEMPTS - 1
+        provider.get_playlist_entries.assert_not_awaited()
+
+    async def test_navidrome_accepts_unchanged_track_id_without_retry(self):
+        provider = _make_provider()
+        provider.track_ids_change_on_path_change = False
+        provider.get_playlist_entries = AsyncMock(
+            return_value=[_entry("1", "track-a"), _entry("2", "old-track")]
+        )
+
+        with (
+            patch(
+                "lib.playlist_restore.find_track",
+                AsyncMock(return_value=_make_track("old-track")),
+            ) as find_track,
+            patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep,
+        ):
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+            )
+
+        assert restored == 1
+        assert failed == []
+        assert find_track.await_count == 1
+        sleep.assert_not_awaited()
 
     async def test_returns_immediately_when_no_snapshots(self):
         provider = _make_provider()

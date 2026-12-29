@@ -798,10 +798,48 @@ class TestGetAllPlaylists:
             ("playlist-1", "Daily", "user-1"),
             ("playlist-2", "Bob Mix", "user-2"),
         ]
+        assert playlists.failures == []
         request = route.calls[0].request
         assert request.url.params.get("_start") == "0"
         assert request.url.params.get("_end") == "100"
         assert request.headers["X-ND-Authorization"] == "Bearer token-1"
+
+    @respx.mock
+    async def test_raises_provider_error_when_page_is_not_a_list(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        respx.get(f"{_NAVIDROME_URL}/api/playlist").mock(
+            return_value=httpx.Response(200, json={})
+        )
+
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="Failed to fetch playlists"):
+            await provider.get_all_playlists()
+
+    @respx.mock
+    async def test_raises_provider_error_when_later_page_is_not_a_list(self):
+        respx.post(f"{_NAVIDROME_URL}/auth/login").mock(
+            return_value=httpx.Response(200, json={"token": "token-1"})
+        )
+        first_page = [
+            {
+                "id": f"playlist-{index}",
+                "name": f"Playlist {index}",
+                "ownerId": "user-1",
+            }
+            for index in range(100)
+        ]
+        respx.get(f"{_NAVIDROME_URL}/api/playlist").mock(
+            side_effect=[
+                httpx.Response(200, json=first_page),
+                httpx.Response(200, json={}),
+            ]
+        )
+
+        provider = _make_provider()
+        with pytest.raises(ProviderError, match="Failed to fetch playlists"):
+            await provider.get_all_playlists()
 
 
 class TestGetPlaylistEntries:

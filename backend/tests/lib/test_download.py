@@ -538,8 +538,9 @@ def _patch_upgrade_task_mocks(
     upgrade_session: UpgradeSession | None = None,
     upgrade_result: bool = True,
     upgrade_error: Exception | None = None,
-    snapshot_result: tuple[str | None, list[PlaylistEntrySnapshot]] = (
+    snapshot_result: tuple[str | None, list[PlaylistEntrySnapshot], list[str]] = (
         "old-track-id",
+        [],
         [],
     ),
     snapshot_error: Exception | None = None,
@@ -757,11 +758,11 @@ class TestUpgradeTrackTask:
 
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session,
-            snapshot_result=("old-track-id", [snapshot_entry]),
+            snapshot_result=("old-track-id", [snapshot_entry], []),
             restore_result=(1, []),
         ) as (session, upgrade, provider, sweep, snapshot, restore):
             snapshot.side_effect = lambda *args, **kwargs: (
-                order.append("snapshot") or ("old-track-id", [snapshot_entry])
+                order.append("snapshot") or ("old-track-id", [snapshot_entry], [])
             )
             upgrade.side_effect = lambda *args, **kwargs: (
                 order.append("upgrade") or True
@@ -849,7 +850,7 @@ class TestUpgradeTrackTask:
 
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session,
-            snapshot_result=("old-track-id", snapshots),
+            snapshot_result=("old-track-id", snapshots, []),
             restore_error=RuntimeError("restore boom"),
         ) as (session, _upgrade, provider, sweep, _snapshot, _restore):
             await upgrade_track_task(
@@ -938,7 +939,7 @@ class TestUpgradeTrackTask:
 
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session,
-            snapshot_result=("old-track-id", [snapshot_entry]),
+            snapshot_result=("old-track-id", [snapshot_entry], []),
             restore_result=(0, ["Daily Mix"]),
         ) as (session, _upgrade, provider, sweep, _snapshot, restore):
             provider.wait_for_rescan.side_effect = RuntimeError("rescan boom")
@@ -984,6 +985,48 @@ class TestUpgradeTrackTask:
         assert len(result.error_message) == MAX_ERROR_MESSAGE_LENGTH
         assert "Daily Mix" in result.error_message
         sweep.assert_called_once_with(force=True)
+
+    async def test_snapshot_failed_playlists_reported_in_error_message(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            snapshot_result=("old-track-id", [], ["Broken"]),
+        ) as (session, _upgrade, provider, _sweep, _snapshot, _restore):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.error_message == "Could not restore to: Broken"
+
+    async def test_old_track_missing_reported_in_error_message(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            snapshot_result=(None, [], []),
+        ) as (session, _upgrade, provider, _sweep, _snapshot, _restore):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.error_message == (
+            "Could not find track on the music server; playlists were not updated"
+        )
 
     async def test_rolls_back_session_before_final_update_after_db_error(self):
         upgrade_session = _make_upgrade_session()

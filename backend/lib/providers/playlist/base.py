@@ -13,6 +13,7 @@ class MusicPlaylistProvider(ABC):
     """Abstract base class for music server providers."""
 
     supports_safe_entry_removal: bool = False
+    track_ids_change_on_path_change: bool = False
 
     @abstractmethod
     async def get_users(self) -> list[ProviderUser]:

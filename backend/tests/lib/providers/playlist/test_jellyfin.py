@@ -416,7 +416,7 @@ class TestGetAllPlaylists:
             assert "AuthenticateByName" not in str(call.request.url)
 
     @respx.mock
-    async def test_skips_user_whose_playlists_fail_to_list(self):
+    async def test_surfaces_user_whose_playlists_fail_to_list(self):
         respx.get(f"{_JELLYFIN_URL}/Users").mock(
             return_value=httpx.Response(200, json=load_fixture("jellyfin/users"))
         )
@@ -439,6 +439,7 @@ class TestGetAllPlaylists:
         assert [
             (playlist.id, playlist.name, playlist.owner_id) for playlist in playlists
         ] == [("playlist-2", "Daily Recommendations", "user-2")]
+        assert playlists.failures == ["Jellyfin playlists for user 'apple'"]
 
 
 class TestInsertPlaylistEntry:

@@ -12,6 +12,7 @@ from lib.models.provider import (
     ProviderError,
     ProviderPlaylist,
     ProviderPlaylistEntry,
+    ProviderPlaylistListing,
     ProviderTrack,
     ProviderUser,
 )
@@ -361,7 +362,10 @@ class NavidromeProvider(MusicPlaylistProvider):
                     "_order": "ASC",
                 },
             )
-            if not isinstance(page, list) or not page:
+            if not isinstance(page, list):
+                raise ProviderError("Failed to fetch playlists from Navidrome")
+
+            if not page:
                 break
 
             all_playlists.extend(row for row in page if isinstance(row, dict))
@@ -370,15 +374,17 @@ class NavidromeProvider(MusicPlaylistProvider):
 
             start += page_size
 
-        return [
-            ProviderPlaylist(
-                id=str(row.get("id", "")),
-                name=str(row.get("name", "")),
-                owner_id=str(row.get("ownerId") or ""),
-            )
-            for row in all_playlists
-            if row.get("id") and not row.get("rules") and not row.get("sync")
-        ]
+        return ProviderPlaylistListing(
+            [
+                ProviderPlaylist(
+                    id=str(row.get("id", "")),
+                    name=str(row.get("name", "")),
+                    owner_id=str(row.get("ownerId") or ""),
+                )
+                for row in all_playlists
+                if row.get("id") and not row.get("rules") and not row.get("sync")
+            ]
+        )
 
     async def get_or_create_playlist(
         self,

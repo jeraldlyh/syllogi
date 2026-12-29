@@ -72,3 +72,15 @@ class ProviderPlaylist:
             "name": self.name,
             "owner_id": self.owner_id,
         }
+
+
+class ProviderPlaylistListing(list[ProviderPlaylist]):
+    """Playlists returned by a provider, plus any failures encountered listing them."""
+
+    def __init__(
+        self,
+        playlists: list[ProviderPlaylist] | None = None,
+        failures: list[str] | None = None,
+    ):
+        super().__init__(playlists or [])
+        self.failures: list[str] = list(failures or [])

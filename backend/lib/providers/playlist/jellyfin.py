@@ -10,6 +10,7 @@ from lib.models.provider import (
     ProviderError,
     ProviderPlaylist,
     ProviderPlaylistEntry,
+    ProviderPlaylistListing,
     ProviderTrack,
     ProviderUser,
 )
@@ -27,6 +28,7 @@ class JellyfinProvider(MusicPlaylistProvider):
     """
 
     supports_safe_entry_removal = False
+    track_ids_change_on_path_change = True
 
     async def _jellyfin(
         self,
@@ -128,6 +130,7 @@ class JellyfinProvider(MusicPlaylistProvider):
 
         users = await self.get_users()
         playlists_by_id: dict[str, tuple[ProviderPlaylist, list[str]]] = {}
+        failures: list[str] = []
 
         for user in users:
             if not user.id:
@@ -139,6 +142,7 @@ class JellyfinProvider(MusicPlaylistProvider):
                 logger.warning(
                     f"Failed to list Jellyfin playlists for user '{user.name}': {exc}"
                 )
+                failures.append(f"Jellyfin playlists for user '{user.name}'")
                 continue
 
             for playlist in playlists:
@@ -164,7 +168,7 @@ class JellyfinProvider(MusicPlaylistProvider):
                 )
             )
 
-        return result
+        return ProviderPlaylistListing(result, failures)
 
     async def _find_editable_user(
         self, *, playlist_id: str, candidate_user_ids: list[str]

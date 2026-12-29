@@ -84,6 +84,48 @@ def _score_track(
 MIN_MATCH_SCORE = 0.5
 
 
+def _is_strict_match(
+    track: ProviderTrack,
+    artist_name: str,
+    track_name: str,
+    album_name: str,
+    duration: int,
+) -> bool:
+    if normalize(track.track_name) != normalize(track_name):
+        return False
+
+    normalized_artist = normalize(artist_name)
+    if normalized_artist:
+        server_artists = [normalize(artist) for artist in track.artists]
+        server_artists.append(normalize(" ".join(track.artists)))
+
+        if not any(
+            server_artist
+            and (
+                server_artist == normalized_artist
+                or normalized_artist in server_artist
+                or server_artist in normalized_artist
+            )
+            for server_artist in server_artists
+        ):
+            return False
+
+    if (
+        album_name
+        and track.album_name
+        and normalize(track.album_name) != normalize(album_name)
+    ):
+        return False
+
+    if duration and track.duration_ticks:
+        track_duration = track.duration_ticks / 10_000_000
+        difference = abs(track_duration - duration)
+        if difference / max(duration, track_duration) > 0.15:
+            return False
+
+    return True
+
+
 async def find_track(
     provider: MusicPlaylistProvider,
     artist_name: str,
@@ -91,6 +133,7 @@ async def find_track(
     album_name: str,
     year: str,
     duration: int,
+    strict: bool = False,
 ) -> ProviderTrack:
     """Find the best matching track in the music provider based on the provided metadata."""
 
@@ -111,6 +154,15 @@ async def find_track(
             )
             continue
 
+        if strict and not _is_strict_match(
+            track=provider_track,
+            artist_name=artist_name,
+            track_name=track_name,
+            album_name=album_name,
+            duration=duration,
+        ):
+            continue
+
         score = _score_track(
             track=provider_track,
             artist_name=artist_name,
@@ -123,7 +175,7 @@ async def find_track(
             best_score = score
             best_match = provider_track
 
-    if best_match and best_score >= MIN_MATCH_SCORE:
+    if best_match and (strict or best_score >= MIN_MATCH_SCORE):
         return best_match
     return ProviderTrack(
         id="",

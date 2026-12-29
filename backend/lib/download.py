@@ -384,15 +384,22 @@ async def upgrade_track_task(
             old_track_id: str | None = None
             snapshots: list[PlaylistEntrySnapshot] = []
             snapshot_failed = False
+            snapshot_failed_playlists: list[str] = []
+            snapshot_track_missing = False
 
             try:
-                old_track_id, snapshots = await snapshot_playlists(
+                (
+                    old_track_id,
+                    snapshots,
+                    snapshot_failed_playlists,
+                ) = await snapshot_playlists(
                     provider,
                     artist_name=upgrade_session.artist_name,
                     track_name=upgrade_session.track_name,
                     album_name=upgrade_session.album_name,
                     duration=duration,
                 )
+                snapshot_track_missing = old_track_id is None
             except Exception:
                 logger.exception("Failed to snapshot playlists")
                 old_track_id, snapshots = None, []
@@ -413,6 +420,10 @@ async def upgrade_track_task(
                 if snapshot_failed:
                     error_parts.append(
                         "Playlist snapshot failed; playlists were not updated"
+                    )
+                elif snapshot_track_missing:
+                    error_parts.append(
+                        "Could not find track on the music server; playlists were not updated"
                     )
 
                 rescan_error: str | None = None
@@ -441,6 +452,9 @@ async def upgrade_track_task(
                     )
 
                 final_restored_playlists = restored_count
+                failed_playlists = list(
+                    dict.fromkeys(snapshot_failed_playlists + failed_playlists)
+                )
 
                 if failed_playlists:
                     error_parts.append(_format_playlist_error(failed_playlists))
