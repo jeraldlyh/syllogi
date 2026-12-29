@@ -163,6 +163,13 @@ async def upgrade_track(
     formatted_name = f"{artist_name} - {album_name}: {track_name}"
     logger.info(f"{formatted_name}: Attempting lossless upgrade via slskd")
 
+    if is_track_lossless(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    ):
+        raise LosslessUpgradeError(
+            "A FLAC file already exists at the target; refusing to overwrite it"
+        )
+
     is_success = await download_track_slskd(
         artist_name=artist_name,
         track_name=track_name,

@@ -465,6 +465,25 @@ class TestUpgradeTrack:
         )
         mocks["os.remove"].assert_called_once_with(existing_path)
 
+    async def test_refuses_up_front_when_flac_already_exists(self):
+        with (
+            _patch_upgrade_mocks(
+                is_track_lossless=MagicMock(return_value=True)
+            ) as mocks,
+            pytest.raises(LosslessUpgradeError, match="FLAC file already exists"),
+        ):
+            await upgrade_track(
+                artist_name="Test Artist",
+                track_name="Test Track",
+                album_name="Test Album",
+                duration=300,
+                existing_path="/music/Test Track.mp3",
+            )
+
+        mocks["download_track_slskd"].assert_not_awaited()
+        mocks["carry_over_metadata"].assert_not_awaited()
+        mocks["os.remove"].assert_not_called()
+
     async def test_keeps_existing_file_when_download_fails(self):
         with _patch_upgrade_mocks(
             download_track_slskd=AsyncMock(return_value=False)

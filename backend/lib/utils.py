@@ -16,6 +16,40 @@ from lib.models.provider import ProviderAuthError
 
 DEBUG_DIRECTORY = "debug"
 LOSSLESS_EXTENSIONS = {".flac"}
+NON_AUDIO_EXTENSIONS = {
+    ".ass",
+    ".avif",
+    ".bmp",
+    ".cue",
+    ".gif",
+    ".heic",
+    ".html",
+    ".ico",
+    ".jpeg",
+    ".jpg",
+    ".json",
+    ".log",
+    ".lrc",
+    ".md5",
+    ".m3u",
+    ".m3u8",
+    ".nfo",
+    ".pdf",
+    ".pls",
+    ".png",
+    ".sfv",
+    ".srt",
+    ".ssa",
+    ".sub",
+    ".svg",
+    ".tif",
+    ".tiff",
+    ".txt",
+    ".url",
+    ".vtt",
+    ".webp",
+    ".xml",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -104,15 +138,44 @@ def get_download_path(artist_name: str, track_name: str, album_name: str = "") -
     return f"{Path(download_dir)}/{sanitized_artist_name}/{sanitized_track_name}"
 
 
+def _get_matching_track_paths(
+    artist_name: str, track_name: str, album_name: str = ""
+) -> list[str]:
+    download_path = get_download_path(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    )
+    directory = os.path.dirname(download_path)
+    target_stem = unicodedata.normalize("NFC", os.path.basename(download_path))
+
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return []
+
+    matches: list[str] = []
+
+    for entry in entries:
+        path = os.path.join(directory, entry)
+        if not os.path.isfile(path):
+            continue
+
+        if Path(entry).suffix.lower() in NON_AUDIO_EXTENSIONS:
+            continue
+
+        if unicodedata.normalize("NFC", Path(entry).stem) == target_stem:
+            matches.append(path)
+
+    return sorted(matches)
+
+
 def get_existing_track_path(
     artist_name: str, track_name: str, album_name: str = ""
 ) -> str | None:
     """Return the full path of an existing track file, or None if not found."""
 
-    download_path = get_download_path(
+    existing_paths = _get_matching_track_paths(
         artist_name=artist_name, track_name=track_name, album_name=album_name
     )
-    existing_paths = glob.glob(f"{glob.escape(download_path)}.*")
     return existing_paths[0] if existing_paths else None
 
 
@@ -131,8 +194,9 @@ def is_track_exists_in_path(
 def is_track_lossless(artist_name: str, track_name: str, album_name: str = "") -> bool:
     """Check if the existing track at the download path is in a lossless format (FLAC)."""
 
-    download_path = get_download_path(artist_name, track_name, album_name)
-    existing_paths = glob.glob(f"{glob.escape(download_path)}.*")
+    existing_paths = _get_matching_track_paths(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    )
 
     return any(Path(p).suffix.lower() in LOSSLESS_EXTENSIONS for p in existing_paths)
 
