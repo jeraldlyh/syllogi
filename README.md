@@ -54,6 +54,9 @@ Full documentation lives at **[docs.syllogi.dev](https://docs.syllogi.dev)**:
 
 5. Add a playlist, set a sync schedule, setup recommendations, and **syllogi** will take it from there.
 
+> [!NOTE]
+> Jellyfin 12.0 or later is required. Earlier versions lack the playlist `position` parameter used when restoring playlists after a FLAC upgrade.
+
 ## Credits
 
 Special thanks to the following projects for making **syllogi** possible:
