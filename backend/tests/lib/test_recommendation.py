@@ -747,7 +747,10 @@ class TestRecommendationProviderHTTPErrors:
 
 
 class TestGenerateRecommendationsTask:
-    async def test_saves_recommendation_playlist_name_with_pending_update(self):
+    @pytest.mark.parametrize(
+        "rename", [False, True], ids=["record-pending-name", "rename-during-generation"]
+    )
+    async def test_uses_recorded_recommendation_playlist_name(self, rename):
         recommendation = Recommendation(
             username="alice",
             provider=RecommendationProvider.lastfm,
@@ -769,6 +772,10 @@ class TestGenerateRecommendationsTask:
             password="secret",
         )
         updates: list[tuple[RecommendationStatus, str]] = []
+        provider = MagicMock()
+        provider.get_or_create_playlist = AsyncMock(return_value=("playlist", "user"))
+        provider.get_playlist_songs = AsyncMock(return_value=[])
+        provider.add_songs_to_playlist = AsyncMock()
 
         @contextmanager
         def isolated_session():
@@ -778,7 +785,17 @@ class TestGenerateRecommendationsTask:
             updates.append(
                 (recommendation_session.status, recommendation_session.playlist_name)
             )
+
             return recommendation_session
+
+        async def get_tracks(**_kwargs):
+            if not rename:
+                return [], [], []
+
+            recommendation.playlist_name = "Renamed Playlist"
+            track = _make_recommendation_track()
+
+            return [track], [], [_make_matching_provider_track(track)]
 
         with (
             patch("lib.recommendation.get_isolated_session", isolated_session),
@@ -804,15 +821,16 @@ class TestGenerateRecommendationsTask:
             ),
             patch(
                 "lib.recommendation.get_recommendations",
-                AsyncMock(return_value=([], [], [])),
+                side_effect=get_tracks,
             ),
+            patch("lib.recommendation.decrypt", return_value="password"),
             patch(
                 "lib.recommendation.update_recommendation_session",
                 side_effect=capture_update,
             ),
         ):
             await generate_recommendations_task(
-                provider=MagicMock(),
+                provider=provider,
                 recommendation_session_id=recommendation_session.id,
                 recommendation_id=recommendation.id,
                 blend_users=None,
@@ -820,6 +838,16 @@ class TestGenerateRecommendationsTask:
 
         assert updates[0] == (RecommendationStatus.pending, "Fresh Playlist")
         assert all(name == "Fresh Playlist" for _status, name in updates)
+        assert recommendation_session.status == RecommendationStatus.completed
+        if rename:
+            provider.get_or_create_playlist.assert_awaited_once_with(
+                playlist_name="Fresh Playlist",
+                is_public=False,
+                username="alice",
+                password="password",
+            )
+        else:
+            provider.get_or_create_playlist.assert_not_awaited()
 
     async def test_marks_session_failed_and_skips_provider_playlist_on_seed_error(
         self,

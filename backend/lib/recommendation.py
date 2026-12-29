@@ -410,7 +410,7 @@ async def generate_recommendations_task(
             decrypted_password = decrypt(music_server_user.password)
 
             playlist_id, provider_user_id = await provider.get_or_create_playlist(
-                playlist_name=recommendation.playlist_name,
+                playlist_name=recommendation_session.playlist_name,
                 is_public=recommendation.is_public,
                 username=music_server_user.username,
                 password=decrypted_password,
