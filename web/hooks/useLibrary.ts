@@ -1,7 +1,7 @@
 import { fetcher } from "@/lib/api";
 import { ApiResponse } from "@/lib/types";
-import { useEffect, useState } from "react";
-import useSWR from "swr";
+import { useEffect, useRef, useState } from "react";
+import useSWR, { mutate as globalMutate } from "swr";
 
 export const TAG_FIELDS = [
   "title",
@@ -249,12 +249,41 @@ export const deleteLibraryTracks = async (
   return response.data as DeletedTracks;
 };
 
+export const libraryTrackKey = (path: string): string =>
+  `/library/track?path=${encodeURIComponent(path)}`;
+
 export const useLibraryTrack = (path: string | null) => {
+  const key = path ? libraryTrackKey(path) : null;
   const { data, error, isLoading, mutate } = useSWR<
     ApiResponse<LibraryTrackDetail>
-  >(path ? `/library/track?path=${encodeURIComponent(path)}` : null, fetcher, {
+  >(key, fetcher, {
     revalidateOnFocus: false,
   });
+  const previousKey = useRef<string | null>(null);
+  const pendingClear = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (pendingClear.current) {
+      clearTimeout(pendingClear.current);
+      pendingClear.current = null;
+    }
+
+    if (previousKey.current && previousKey.current !== key) {
+      // revalidate: true drops SWR's deduped FETCH marker; no subscriber remains.
+      globalMutate(previousKey.current, undefined, { revalidate: true });
+    }
+
+    previousKey.current = key;
+
+    if (!key) return;
+
+    return () => {
+      pendingClear.current = setTimeout(() => {
+        pendingClear.current = null;
+        globalMutate(key, undefined, { revalidate: true });
+      }, 0);
+    };
+  }, [key]);
 
   return {
     data: data?.data,
