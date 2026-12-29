@@ -18,7 +18,10 @@ import {
   TagSource,
 } from "@/hooks/useLibrary";
 import { useSlskdHealth } from "@/hooks/useSlskdHealth";
-import { UPGRADE_SESSIONS_KEY } from "@/hooks/useUpgradeSessions";
+import {
+  UPGRADE_SESSIONS_KEY,
+  useUpgradeSessions,
+} from "@/hooks/useUpgradeSessions";
 import { api } from "@/lib/api";
 import { cn, formatClock, formatSize, removeFileExtension } from "@/lib/utils";
 import {
@@ -129,7 +132,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   const [flashing, setFlashing] = useState<TagField[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [isUpgrading, setIsUpgrading] = useState(false);
-  const [isUpgradeRequested, setIsUpgradeRequested] = useState(false);
+  const [upgradeSessionId, setUpgradeSessionId] = useState<string | null>(null);
   const [activeLookup, setActiveLookup] = useState<LookupTab>("recording");
   const [hasCoverArt, setHasCoverArt] = useState(detail.has_cover_art);
   const [coverArtVersion, setCoverArtVersion] = useState(0);
@@ -137,6 +140,12 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const { data: slskd, isLoading: isSlskdLoading } = useSlskdHealth();
+  const { data: upgradeSessions } = useUpgradeSessions();
+  const upgradeSession = upgradeSessionId
+    ? upgradeSessions?.find((session) => session.id === upgradeSessionId)
+    : undefined;
+  const isUpgradeRequested =
+    upgradeSessionId !== null && upgradeSession?.status !== "failed";
 
   const isChanged = (key: keyof Draft): boolean => draft[key] !== baseline[key];
   const isDirty = EDITABLE_FIELDS.some((field) =>
@@ -360,7 +369,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
         return;
       }
 
-      setIsUpgradeRequested(true);
+      setUpgradeSessionId(response.data.id);
       mutate(UPGRADE_SESSIONS_KEY);
       toast.success("Upgrade started", {
         description: `Searching Soulseek for a FLAC of ${detail.filename}. The original is replaced only once the download finishes.`,

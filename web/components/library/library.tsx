@@ -27,6 +27,7 @@ import {
   rescanLibrary,
   useLibraryTracks,
 } from "@/hooks/useLibrary";
+import { useUpgradeSessions } from "@/hooks/useUpgradeSessions";
 import { cn } from "@/lib/utils";
 import { FileAudio, Loader2, RefreshCw, Search } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -142,7 +143,16 @@ export const Library = () => {
     sort,
     order,
   );
+  const { data: upgrades } = useUpgradeSessions();
+  const completedUpgrades = upgrades
+    ?.filter((upgrade) => upgrade.status === "completed")
+    .map((upgrade) => upgrade.id)
+    .join();
   const FilterActivityIcon = isLoading ? Loader2 : Search;
+
+  useEffect(() => {
+    if (completedUpgrades) refresh();
+  }, [completedUpgrades, refresh]);
 
   useEffect(() => {
     if (!data) return;
