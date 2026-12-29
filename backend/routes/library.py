@@ -22,7 +22,11 @@ from db.upgrade_session import (
     get_upgrade_session_by_id,
     get_upgrade_sessions,
 )
-from lib.cover_art import download_cover_art, search_cover_art_candidates
+from lib.cover_art import (
+    download_cover_art,
+    get_image_mime,
+    search_cover_art_candidates,
+)
 from lib.download import upgrade_track_task
 from lib.env import is_slskd_configured
 from lib.library import (
@@ -591,12 +595,22 @@ def _get_library_cover_art(
             detail=f"No cover art found for {path}",
         )
 
-    data, mime = cover_art
+    data, _stored_mime = cover_art
+    mime = get_image_mime(data)
+
+    if mime is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No cover art found for {path}",
+        )
 
     return Response(
         content=data,
         media_type=mime,
-        headers={"Cache-Control": "no-store"},
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

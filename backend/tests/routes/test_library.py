@@ -307,6 +307,34 @@ class TestGetLibraryCoverArt:
         assert response.body == b"\xff\xd8\xffdata"
         assert response.media_type == "image/jpeg"
         assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+    def test_sniffs_mime_and_rejects_unsupported_image(self, monkeypatch):
+        monkeypatch.setattr(
+            library_routes,
+            "resolve_library_path",
+            MagicMock(return_value=Path("/downloads/Artist/Track.flac")),
+        )
+        monkeypatch.setattr(
+            library_routes,
+            "read_cover_art",
+            MagicMock(return_value=(b"\x89PNG\r\n\x1a\ndata", "text/html")),
+        )
+
+        response = library_routes._get_library_cover_art(path="Artist/Track.flac")
+        assert response.media_type == "image/png"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+        monkeypatch.setattr(
+            library_routes,
+            "read_cover_art",
+            MagicMock(return_value=(b"<script>alert(1)</script>", "image/jpeg")),
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            library_routes._get_library_cover_art(path="Artist/Track.flac")
+
+        assert exc_info.value.status_code == 404
 
     def test_returns_404_when_track_has_no_cover_art(self, monkeypatch):
         monkeypatch.setattr(
