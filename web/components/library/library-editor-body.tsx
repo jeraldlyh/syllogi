@@ -157,17 +157,22 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
     baseline.artist.trim() && baseline.title.trim(),
   );
   const getUpgradeDisabledReason = (): string | undefined => {
+    if (isUpgradeRequested) return "Upgrade already started";
+    if (isUpgrading) return "Starting upgrade...";
     if (isSlskdLoading && !slskd) return "Checking slskd...";
     if (!slskd?.configured) return "slskd is not configured";
     if (!slskd.connected) return "slskd is not reachable";
     if (!hasUpgradeTags) return "Add artist and title tags first";
     if (isDirty) return "Save your changes first";
-    if (isUpgradeRequested) return "Upgrade already started";
-    if (isUpgrading) return "Starting upgrade...";
 
     return undefined;
   };
 
+  const isUpgradeImpossible =
+    !isUpgradeRequested &&
+    !isUpgrading &&
+    !(isSlskdLoading && !slskd) &&
+    (!slskd?.configured || !slskd?.connected || !hasUpgradeTags);
   const upgradeDisabledReason = getUpgradeDisabledReason();
   const isUpgradeDisabled = Boolean(upgradeDisabledReason);
 
@@ -374,7 +379,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
       type="button"
       variant="outline"
       size="sm"
-      className="gap-1.5 max-md:h-10"
+      className="gap-1.5"
       disabled={isUpgradeDisabled}
       onClick={upgrade}
     >
@@ -480,18 +485,51 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
                 {formatSize(detail.size)}
               </Badge>
             </div>
-            {detail.format !== "flac" && (
-              <div className="mt-2 md:hidden">
-                {upgradeButton}
-                <Text
-                  muted
-                  className="mt-1.5 min-h-4"
-                  value={upgradeDisabledReason ?? ""}
-                />
+          </div>
+        </div>
+        {detail.format !== "flac" && (
+          <div className="-mx-4 -mb-4 border-t border-border md:hidden">
+            {isUpgradeImpossible ? (
+              <p className="px-4 py-2 text-xs leading-4 text-muted-foreground">
+                FLAC upgrade unavailable: {upgradeDisabledReason}
+              </p>
+            ) : (
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium leading-5">
+                    Upgrade to FLAC
+                  </p>
+                  <p className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
+                    {upgradeDisabledReason ??
+                      "Search Soulseek for a lossless copy"}
+                  </p>
+                </div>
+                <div className="flex h-10 w-[66px] shrink-0 items-center justify-end">
+                  {isUpgrading ? (
+                    <Loader2
+                      className="h-4 w-4 animate-spin text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : isUpgradeRequested ? (
+                    <span className="text-xs font-medium text-emerald-400">
+                      Started
+                    </span>
+                  ) : upgradeDisabledReason ? null : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-10 px-2 text-xs"
+                      aria-label="Upgrade to FLAC"
+                      onClick={upgrade}
+                    >
+                      Upgrade
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
           </div>
-        </div>
+        )}
         <div className="hidden items-center self-end gap-2 md:flex">
           {isDirty && (
             <span className="text-xs text-amber-400">Unsaved changes</span>
