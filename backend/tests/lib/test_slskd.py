@@ -207,6 +207,55 @@ class TestGetRankedCandidates:
         assert len(candidates) == 1
         assert candidates[0].file.filename.endswith("Track.flac")
 
+    def test_lossless_only_accepts_artist_alias(self):
+        entry = _make_search_result(
+            files=[
+                _make_search_file(
+                    filename="Music\\The Weeknd\\After Hours\\03 - Blinding Lights.flac"
+                )
+            ]
+        )
+
+        candidates = _get_ranked_candidates(
+            entries=[entry],
+            artist_name="Abel Tesfaye",
+            track_name="Blinding Lights",
+            duration=0,
+            lossless_only=True,
+            artist_alias="The Weeknd",
+        )
+
+        assert len(candidates) == 1
+
+    def test_lossless_only_passes_album_name_to_matching(self):
+        entry = _make_search_result(
+            files=[
+                _make_search_file(
+                    filename="Music\\Artist\\Album\\Artist - Album - 03 - Title.flac"
+                )
+            ]
+        )
+
+        matching = _get_ranked_candidates(
+            entries=[entry],
+            artist_name="Artist",
+            track_name="Title",
+            duration=0,
+            lossless_only=True,
+            album_name="Album",
+        )
+        mismatched = _get_ranked_candidates(
+            entries=[entry],
+            artist_name="Artist",
+            track_name="Title",
+            duration=0,
+            lossless_only=True,
+            album_name="Wrong Album",
+        )
+
+        assert len(matching) == 1
+        assert mismatched == []
+
     def test_skips_files_with_duration_mismatch(self):
         entry = _make_search_result(
             files=[

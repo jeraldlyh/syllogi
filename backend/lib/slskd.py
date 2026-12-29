@@ -406,6 +406,8 @@ def _get_ranked_candidates(
     track_name: str,
     duration: int,
     lossless_only: bool = False,
+    artist_alias: str | None = None,
+    album_name: str = "",
 ) -> list[SlskdTrackCandidate]:
     """Return all valid candidates from slskd search results, sorted by quality (best first)."""
 
@@ -423,6 +425,9 @@ def _get_ranked_candidates(
                 artist_name=artist_name,
                 track_name=track_name,
                 duration=duration,
+                lossless_only=lossless_only,
+                artist_alias=artist_alias,
+                album_name=album_name,
             ):
                 candidates.append(
                     SlskdTrackCandidate(username=entry.username, file=file)
@@ -489,6 +494,7 @@ async def download_track_slskd(
     """
 
     search_id: str | None = None
+    artist_alias: str | None = None
     search_query = f"{artist_name} {track_name}"
 
     try:
@@ -528,6 +534,8 @@ async def download_track_slskd(
             track_name=track_name,
             duration=duration,
             lossless_only=lossless_only,
+            artist_alias=artist_alias,
+            album_name=album_name,
         )
 
         if not candidates:

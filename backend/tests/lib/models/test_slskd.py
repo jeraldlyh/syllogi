@@ -1,3 +1,5 @@
+import pytest
+
 from lib.models.slskd import (
     SlskdDownloadDirectory,
     SlskdDownloadFile,
@@ -169,6 +171,384 @@ class TestSlskdSearchFile:
 
         assert (
             file.is_matching(artist_name="artist", track_name="hello world", duration=0)
+            is True
+        )
+
+    def test_lossless_only_rejects_wrong_track_in_same_album_path(self):
+        file = _make_search_file(
+            filename="Music\\The Weeknd\\After Hours\\03 - Hardest To Love.flac",
+            length=200,
+        )
+
+        assert (
+            file.is_matching(
+                artist_name="The Weeknd",
+                track_name="Blinding Lights",
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+        assert (
+            file.is_matching(
+                artist_name="The Weeknd",
+                track_name="After Hours",
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+
+    @pytest.mark.parametrize(
+        ("filename", "artist_name", "track_name"),
+        [
+            ("Music\\Artist\\Album\\03 - Title.flac", "Artist", "Title"),
+            ("Music\\Artist\\Album\\03. Title.flac", "Artist", "Title"),
+            ("Music\\Artist\\Album\\1-03 Title.flac", "Artist", "Title"),
+            ("Music\\Artist\\Artist - Title.flac", "Artist", "Title"),
+            (
+                "Music\\Artist\\Album\\Artist - Album - 03 - Title.flac",
+                "Artist",
+                "Title",
+            ),
+            ("Music\\Artist\\Title (feat. X).flac", "Artist", "Title"),
+            (
+                "Music\\Artist\\Album\\Artist - Part One - Part Two.flac",
+                "Artist",
+                "Part One - Part Two",
+            ),
+            ("Music\\Artist\\Album\\03 - 99 Problems.flac", "Artist", "99 Problems"),
+            ("Music\\아이유\\Album\\03 - 밤편지.flac", "아이유", "밤편지"),
+            (
+                "Music\\The Weeknd\\Album\\03 Blinding Lights.flac",
+                "The Weeknd",
+                "Blinding Lights",
+            ),
+            (
+                "Music\\The Weeknd\\Album\\The Weeknd - 03 Blinding Lights.flac",
+                "The Weeknd",
+                "Blinding Lights",
+            ),
+            (
+                "Music\\The Weeknd\\Album\\03_Blinding_Lights.flac",
+                "The Weeknd",
+                "Blinding Lights",
+            ),
+            (
+                "Music\\YOASOBI\\Album\\01 夜に駆ける.flac",
+                "YOASOBI",
+                "夜に駆ける",
+            ),
+            (
+                "Music\\Artist\\Album\\03 - Song.flac",
+                "Artist",
+                "Song (feat. X)",
+            ),
+            (
+                "Music\\Artist\\Album\\Song (ft. X).flac",
+                "Artist",
+                "Song (feat. X)",
+            ),
+            (
+                "Music\\Artist\\Album\\Song feat. X.flac",
+                "Artist",
+                "Song",
+            ),
+            (
+                "Music\\Artist\\Album\\03 - Six Ft Under.flac",
+                "Artist",
+                "Six Ft Under",
+            ),
+            (
+                "Music\\Artist\\Artist - 10 Ft. Tall.flac",
+                "Artist",
+                "10 Ft. Tall",
+            ),
+            (
+                "Music\\Artist\\Album\\01 - Artist - Title.flac",
+                "Artist",
+                "Title",
+            ),
+            (
+                "Music\\Artist\\Album\\01. Artist - Title.flac",
+                "Artist",
+                "Title",
+            ),
+            (
+                "Music\\Artist\\Album\\01 Artist - Title.flac",
+                "Artist",
+                "Title",
+            ),
+        ],
+    )
+    def test_lossless_only_accepts_common_basename_layouts(
+        self, filename, artist_name, track_name
+    ):
+        file = _make_search_file(filename=filename, length=200)
+
+        assert (
+            file.is_matching(
+                artist_name=artist_name,
+                track_name=track_name,
+                duration=200,
+                lossless_only=True,
+            )
+            is True
+        )
+
+    @pytest.mark.parametrize(
+        ("filename", "track_name"),
+        [
+            ("Music\\Artist\\Mr. Brightside.flac", "Mr"),
+            ("Music\\Artist\\Hello Goodbye.flac", "Hello"),
+            ("Music\\Artist\\Song (Live).flac", "Song"),
+            ("Music\\Artist\\Six Ft Deep.flac", "Six Ft Under"),
+            ("Music\\Artist\\10 Ft. Deep.flac", "10 Ft. Tall"),
+            ("Music\\Artist\\A Feat of Will.flac", "A Feat of Strength"),
+            ("Music\\Artist\\A Feat of Strength.flac", "A"),
+        ],
+    )
+    def test_lossless_only_rejects_plain_substring_title_matches(
+        self, filename, track_name
+    ):
+        file = _make_search_file(filename=filename, length=200)
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name=track_name,
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+
+    @pytest.mark.parametrize(
+        ("filename", "track_name", "duration", "length"),
+        [
+            ("Music\\Artist\\Artist - Song - Live.flac", "Live", 200, 200),
+            ("Music\\Artist\\Artist - Time - Reprise.flac", "Reprise", 200, 200),
+            ("Music\\Artist\\99 Problems.flac", "Problems", 0, 200),
+            ("Music\\Artist\\99 Problems.flac", "Problems", 200, None),
+        ],
+    )
+    def test_lossless_only_rejects_unrecognized_prefix_and_unknown_track_number(
+        self, filename, track_name, duration, length
+    ):
+        file = _make_search_file(filename=filename, length=length)
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name=track_name,
+                duration=duration,
+                lossless_only=True,
+            )
+            is False
+        )
+
+    def test_lossless_only_accepts_two_digit_track_number_when_durations_known(self):
+        file = _make_search_file(filename="Music\\Artist\\99 Problems.flac", length=200)
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name="Problems",
+                duration=200,
+                lossless_only=True,
+            )
+            is True
+        )
+
+    def test_lossless_only_uses_album_name_to_recognize_album_segment(self):
+        file = _make_search_file(
+            filename="Music\\Artist\\Album\\Artist - Album - 03 - Title.flac",
+            length=200,
+        )
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name="Title",
+                duration=200,
+                lossless_only=True,
+                album_name="Album",
+            )
+            is True
+        )
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name="Title",
+                duration=200,
+                lossless_only=True,
+                album_name="Wrong Album",
+            )
+            is False
+        )
+
+    def test_lossless_only_accepts_album_suffix_before_track_number(self):
+        file = _make_search_file(
+            filename=(
+                "Music\\Artist\\Album\\Artist - Album (Deluxe) - 03 - Title.flac"
+            ),
+            length=200,
+        )
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name="Title",
+                duration=200,
+                lossless_only=True,
+                album_name="Album",
+            )
+            is True
+        )
+
+    @pytest.mark.parametrize(
+        ("filename", "track_name", "album_name", "expected"),
+        [
+            (
+                "Music\\Artist\\Album\\Artist - Album (Deluxe) - 03 - Title.flac",
+                "Title",
+                "Album",
+                True,
+            ),
+            (
+                "Music\\Artist\\Album\\Artist - Album [2011 Remaster] - 03 - Title.flac",
+                "Title",
+                "Album",
+                True,
+            ),
+            (
+                "Music\\Artist\\Album\\Artist - Album (Deluxe Edition) - Title.flac",
+                "Title",
+                "Album",
+                True,
+            ),
+            (
+                "Music\\Artist\\Album\\Artist - Album (Live) - 03 - Title.flac",
+                "Title",
+                "Album (Live)",
+                True,
+            ),
+            (
+                "Music\\Artist\\Artist - Time Flies - Reprise.flac",
+                "Reprise",
+                "Time",
+                False,
+            ),
+            (
+                "Music\\Artist\\Artist - 25 Years - Live.flac",
+                "Live",
+                "25",
+                False,
+            ),
+            (
+                "Music\\Artist\\Album\\Artist - Album (Live) - 03 - Title.flac",
+                "Title",
+                "Album",
+                False,
+            ),
+        ],
+    )
+    def test_lossless_only_matches_album_exactly_or_with_edition_suffix(
+        self, filename, track_name, album_name, expected
+    ):
+        file = _make_search_file(filename=filename, length=200)
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name=track_name,
+                duration=200,
+                lossless_only=True,
+                album_name=album_name,
+            )
+            is expected
+        )
+
+    def test_lossless_only_still_rejects_unknown_segment_before_suffix_title(self):
+        for filename, track_name in (
+            ("Music\\Artist\\Artist - Song - Live.flac", "Live"),
+            ("Music\\Artist\\Artist - Time - Reprise.flac", "Reprise"),
+        ):
+            file = _make_search_file(filename=filename, length=200)
+
+            assert (
+                file.is_matching(
+                    artist_name="Artist",
+                    track_name=track_name,
+                    duration=200,
+                    lossless_only=True,
+                    album_name="Album",
+                )
+                is False
+            )
+
+    def test_lossless_only_accepts_artist_alias(self):
+        file = _make_search_file(
+            filename="Music\\The Weeknd\\After Hours\\03 - Blinding Lights.flac",
+            length=200,
+        )
+
+        assert (
+            file.is_matching(
+                artist_name="Abel Tesfaye",
+                track_name="Blinding Lights",
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+        assert (
+            file.is_matching(
+                artist_name="Abel Tesfaye",
+                track_name="Blinding Lights",
+                duration=200,
+                lossless_only=True,
+                artist_alias="The Weeknd",
+            )
+            is True
+        )
+
+    def test_lossless_only_still_checks_duration(self):
+        file = _make_search_file(
+            filename="Music\\Artist\\Album\\03 - Title.flac", length=300
+        )
+
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name="Title",
+                duration=200,
+                lossless_only=True,
+            )
+            is False
+        )
+        assert (
+            file.is_matching(
+                artist_name="Artist",
+                track_name="Title",
+                duration=295,
+                lossless_only=True,
+            )
+            is True
+        )
+
+    def test_non_lossless_matching_remains_permissive(self):
+        file = _make_search_file(
+            filename="Music\\The Weeknd\\After Hours\\03 - Hardest To Love.flac",
+            length=200,
+        )
+
+        assert (
+            file.is_matching(
+                artist_name="The Weeknd",
+                track_name="Blinding Lights",
+                duration=200,
+            )
             is True
         )
 

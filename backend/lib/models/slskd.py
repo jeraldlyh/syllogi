@@ -1,7 +1,326 @@
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar
 
 from lib.track import normalize
+
+
+def _starts_with_feat_word(text: str) -> bool:
+    lower = text.lower()
+
+    for word in ("featuring", "feat", "ft"):
+        if not lower.startswith(word):
+            continue
+
+        remainder = lower[len(word) :]
+        if not remainder or not remainder[0].isalnum():
+            return True
+
+    return False
+
+
+def _strip_bracketed_feat(text: str) -> str:
+    value = text.strip()
+
+    while value:
+        updated: str | None = None
+
+        for opener, closer in (("(", ")"), ("[", "]")):
+            if not value.endswith(closer):
+                continue
+
+            start = value.rfind(opener)
+            if start == -1:
+                continue
+
+            inner = value[start + 1 : -1].strip()
+            if _starts_with_feat_word(inner):
+                candidate = value[:start].rstrip()
+                if candidate:
+                    updated = candidate
+                break
+
+        if updated is None or updated == value:
+            break
+
+        value = updated
+
+    return value
+
+
+def _is_file_feat_token(lower: str, index: int) -> bool:
+    for word in ("featuring", "feat.", "ft."):
+        if not lower.startswith(word, index):
+            continue
+
+        end = index + len(word)
+        if end == len(lower) or not lower[end].isalnum():
+            return True
+
+    return False
+
+
+def _strip_trailing_feat_file(text: str) -> str:
+    value = text.strip()
+
+    while value:
+        lower = value.lower()
+        updated: str | None = None
+
+        for index in range(len(lower) - 1, -1, -1):
+            if index > 0 and not lower[index - 1].isspace():
+                continue
+
+            if not _is_file_feat_token(lower, index):
+                continue
+
+            candidate = value[:index].rstrip()
+            if candidate:
+                updated = candidate
+            break
+
+        if updated is None or updated == value:
+            break
+
+        value = updated
+
+    return value
+
+
+def _is_track_number_digits(digits: str, durations_known: bool) -> bool:
+    if not digits.isdigit():
+        return False
+
+    if len(digits) > 1 and digits.startswith("0"):
+        return True
+
+    return len(digits) == 2 and durations_known
+
+
+def _is_track_number_segment(segment: str, durations_known: bool) -> bool:
+    value = _strip_bracketed_feat(segment).strip()
+    if not value:
+        return False
+
+    if value.isdigit():
+        return _is_track_number_digits(value, durations_known)
+
+    left, separator, right = value.partition("-")
+    return bool(separator and left.isdigit() and right.isdigit())
+
+
+def _strip_track_prefix(text: str, durations_known: bool) -> str:
+    value = text.strip()
+    digits_end = 0
+
+    while digits_end < len(value) and value[digits_end].isdigit():
+        digits_end += 1
+
+    if digits_end == 0 or digits_end >= len(value):
+        return value
+
+    digits = value[:digits_end]
+    rest = value[digits_end:]
+
+    if rest.startswith("-") and len(rest) > 1 and rest[1].isdigit():
+        track_end = 1
+        while track_end < len(rest) and rest[track_end].isdigit():
+            track_end += 1
+
+        after = rest[track_end:]
+        stripped_after = after.lstrip()
+        if stripped_after.startswith((".", "-")):
+            candidate = stripped_after[1:].lstrip()
+            if candidate:
+                return candidate
+
+        if after[:1].isspace():
+            candidate = after.lstrip()
+            if candidate:
+                return candidate
+
+        return value
+
+    stripped_rest = rest.lstrip()
+    if stripped_rest.startswith((".", "-")):
+        candidate = stripped_rest[1:].lstrip()
+        if candidate:
+            return candidate
+
+    if rest[:1] in (" ", "_") and _is_track_number_digits(digits, durations_known):
+        candidate = rest[1:].lstrip(" _")
+        if candidate:
+            return candidate
+
+    return value
+
+
+def _normalize_segment(text: str) -> str:
+    return normalize(_strip_bracketed_feat(text))
+
+
+def _segment_is_artist(segment: str, artist_names: list[str]) -> bool:
+    normalized_segment = _normalize_segment(segment)
+    if not normalized_segment:
+        return False
+
+    return any(
+        normalized_segment == _normalize_segment(artist)
+        for artist in artist_names
+        if _normalize_segment(artist)
+    )
+
+
+EDITION_WORDS = {
+    "anniversary",
+    "bonus",
+    "deluxe",
+    "edition",
+    "expanded",
+    "remaster",
+    "remastered",
+}
+
+
+def _contains_edition_word(text: str) -> bool:
+    words = "".join(char if char.isalnum() else " " for char in text.lower()).split()
+    return any(word in EDITION_WORDS for word in words)
+
+
+def _strip_edition_suffix(segment: str) -> str:
+    value = segment.strip()
+
+    if value.endswith(")"):
+        start = value.rfind("(")
+    elif value.endswith("]"):
+        start = value.rfind("[")
+    else:
+        return segment
+
+    if start == -1:
+        return segment
+
+    if not _contains_edition_word(value[start + 1 : -1]):
+        return segment
+
+    base = value[:start].rstrip()
+    return base if base else segment
+
+
+def _album_segment_matches(segment: str, normalized_album: str) -> bool:
+    if not normalized_album:
+        return True
+
+    if normalize(segment) == normalized_album:
+        return True
+
+    base = _strip_edition_suffix(segment)
+    return base != segment and normalize(base) == normalized_album
+
+
+def _is_recognized_prefix(
+    parts: list[str],
+    artist_names: list[str],
+    normalized_album: str,
+    durations_known: bool,
+) -> bool:
+    if not parts:
+        return False
+
+    if len(parts) > 1 and _is_track_number_segment(parts[0], durations_known):
+        return _is_recognized_prefix(
+            parts[1:], artist_names, normalized_album, durations_known
+        )
+
+    stripped_first = _strip_track_prefix(parts[0], durations_known)
+    if stripped_first != parts[0] and stripped_first:
+        return _is_recognized_prefix(
+            [stripped_first, *parts[1:]],
+            artist_names,
+            normalized_album,
+            durations_known,
+        )
+
+    if len(parts) == 1:
+        segment = parts[0]
+        return _segment_is_artist(segment, artist_names) or _is_track_number_segment(
+            segment, durations_known
+        )
+
+    if not _segment_is_artist(parts[0], artist_names):
+        return False
+
+    rest = parts[1:]
+
+    if len(rest) == 1:
+        segment = rest[0]
+        if _is_track_number_segment(segment, durations_known):
+            return True
+
+        return bool(normalized_album) and _album_segment_matches(
+            segment, normalized_album
+        )
+
+    if len(rest) == 2:
+        first, second = rest
+        if _is_track_number_segment(second, durations_known) and _album_segment_matches(
+            first, normalized_album
+        ):
+            return True
+
+        return _is_track_number_segment(
+            first, durations_known
+        ) and _album_segment_matches(second, normalized_album)
+
+    return False
+
+
+def _title_matches_basename(
+    track_name: str,
+    basename: str,
+    *,
+    artist_names: list[str],
+    album_name: str,
+    durations_known: bool,
+) -> bool:
+    normalized_title = normalize(_strip_bracketed_feat(track_name))
+    if not normalized_title:
+        return False
+
+    normalized_album = normalize(album_name) if album_name else ""
+    stem = Path(basename).stem
+    variants: set[str] = set()
+
+    def add_variant(value: str) -> None:
+        value = value.strip()
+        if not value:
+            return
+
+        variants.add(normalize(value))
+        bracketed = _strip_bracketed_feat(value)
+        if bracketed != value:
+            variants.add(normalize(bracketed))
+
+        for base in {value, bracketed}:
+            stripped = _strip_trailing_feat_file(base)
+            if stripped != base:
+                variants.add(normalize(stripped))
+
+    add_variant(stem)
+    add_variant(_strip_track_prefix(stem, durations_known))
+
+    parts = stem.split(" - ")
+    for index in range(1, len(parts)):
+        if not _is_recognized_prefix(
+            parts[:index], artist_names, normalized_album, durations_known
+        ):
+            continue
+
+        suffix = " - ".join(parts[index:]).strip()
+        add_variant(suffix)
+        add_variant(_strip_track_prefix(suffix, durations_known))
+
+    return normalized_title in variants
 
 
 @dataclass
@@ -86,11 +405,40 @@ class SlskdSearchFile:
     def is_available(self) -> bool:
         return not self.is_locked and self.is_music_file()
 
-    def is_matching(self, artist_name: str, track_name: str, duration: int) -> bool:
-        normalized_filename = normalize(self.filename)
-
+    def is_matching(
+        self,
+        artist_name: str,
+        track_name: str,
+        duration: int,
+        lossless_only: bool = False,
+        artist_alias: str | None = None,
+        album_name: str = "",
+    ) -> bool:
         if duration and self.length and abs(self.length - duration) > 10:
             return False
+
+        if lossless_only:
+            normalized_filename = normalize(self.filename)
+            artists = [artist_name]
+            if artist_alias:
+                artists.append(artist_alias)
+
+            if not any(
+                normalize(artist) and normalize(artist) in normalized_filename
+                for artist in artists
+            ):
+                return False
+
+            basename = self.filename.replace("\\", "/").rsplit("/", 1)[-1]
+            return _title_matches_basename(
+                track_name,
+                basename,
+                artist_names=artists,
+                album_name=album_name,
+                durations_known=bool(duration and self.length),
+            )
+
+        normalized_filename = normalize(self.filename)
 
         return (
             normalize(track_name) in normalized_filename
