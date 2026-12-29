@@ -56,6 +56,7 @@ def _make_snapshot(
 def _make_provider() -> MagicMock:
     provider = MagicMock()
     provider.supports_safe_entry_removal = True
+    provider.track_ids_change_on_path_change = False
     provider.get_all_playlists = AsyncMock(return_value=[])
     provider.get_playlist_entries = AsyncMock(return_value=[])
     provider.remove_playlist_entries = AsyncMock()

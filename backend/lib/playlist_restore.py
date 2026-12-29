@@ -110,7 +110,7 @@ async def _find_upgraded_track(
 
         if not new_track.is_not_found():
             same_old_id = bool(old_track_id) and new_track.id == old_track_id
-            if not (provider.track_ids_change_on_path_change is True and same_old_id):
+            if not (provider.track_ids_change_on_path_change and same_old_id):
                 return new_track
 
         if attempt < TRACK_INDEX_MAX_ATTEMPTS:
