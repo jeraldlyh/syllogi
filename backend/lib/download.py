@@ -11,7 +11,7 @@ from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.session import get_isolated_session
 from db.upgrade_session import get_upgrade_session_by_id, update_upgrade_session
 from lib.env import is_slskd_configured
-from lib.library import trigger_library_sweep
+from lib.library import get_library_directory, trigger_library_sweep
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
 from lib.playlist_restore import (
@@ -31,6 +31,7 @@ from lib.utils import (
     get_now,
     is_track_exists_in_path,
     is_track_lossless,
+    normalize_unicode,
 )
 from lib.youtube import download_track_youtube
 
@@ -59,6 +60,18 @@ def _format_playlist_error(failed_playlists: list[str]) -> str:
 
 def _exception_summary(e: Exception) -> str:
     return str(e) or type(e).__name__
+
+
+def _library_relative_path(path: str | None) -> str:
+    if not path:
+        return ""
+
+    try:
+        return normalize_unicode(
+            str(Path(path).resolve().relative_to(get_library_directory()))
+        )
+    except OSError, RuntimeError, TypeError, ValueError:
+        return ""
 
 
 async def download_missing_tracks(
@@ -155,7 +168,7 @@ async def upgrade_track(
     album_name: str,
     duration: int,
     existing_path: str,
-) -> bool:
+) -> str | None:
     """Attempt to upgrade a single track to FLAC via slskd.
 
     The existing file is only removed after the lossless download succeeds and
@@ -163,7 +176,7 @@ async def upgrade_track(
     """
 
     if not is_slskd_configured():
-        return False
+        return None
 
     formatted_name = f"{artist_name} - {album_name}: {track_name}"
     logger.info(f"{formatted_name}: Attempting lossless upgrade via slskd")
@@ -185,7 +198,7 @@ async def upgrade_track(
 
     if not flac_path:
         logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED, keeping original file")
-        return False
+        return None
 
     if Path(flac_path).suffix.lower() not in LOSSLESS_EXTENSIONS or not os.path.exists(
         flac_path
@@ -224,7 +237,7 @@ async def upgrade_track(
 
     logger.info(f"{formatted_name}: UPGRADED TO LOSSLESS")
 
-    return True
+    return flac_path
 
 
 async def upgrade_non_lossless_tracks(
@@ -397,6 +410,7 @@ async def upgrade_track_task(
                     track_name=upgrade_session.track_name,
                     album_name=upgrade_session.album_name,
                     duration=duration,
+                    path=upgrade_session.path,
                 )
                 snapshot_track_missing = old_track_id is None
             except Exception:
@@ -404,7 +418,7 @@ async def upgrade_track_task(
                 old_track_id, snapshots = None, []
                 snapshot_failed = True
 
-            is_success = await upgrade_track(
+            new_track_path = await upgrade_track(
                 artist_name=upgrade_session.artist_name,
                 track_name=upgrade_session.track_name,
                 album_name=upgrade_session.album_name,
@@ -412,8 +426,9 @@ async def upgrade_track_task(
                 existing_path=existing_path,
             )
 
-            if is_success:
+            if new_track_path:
                 final_status = UpgradeSessionStatus.completed
+                new_relative_path = _library_relative_path(new_track_path)
                 error_parts: list[str] = []
 
                 if snapshot_failed:
@@ -422,7 +437,7 @@ async def upgrade_track_task(
                     )
                 elif snapshot_track_missing:
                     error_parts.append(
-                        "Could not find track on the music server; playlists were not updated"
+                        "Could not identify the track on the music server; playlists were not updated"
                     )
 
                 rescan_error: str | None = None
@@ -442,6 +457,7 @@ async def upgrade_track_task(
                         track_name=upgrade_session.track_name,
                         album_name=upgrade_session.album_name,
                         duration=duration,
+                        path=new_relative_path,
                     )
                 except Exception:
                     logger.exception("Failed to restore playlists")

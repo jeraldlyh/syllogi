@@ -34,6 +34,7 @@ async def snapshot_playlists(
     track_name: str,
     album_name: str,
     duration: int,
+    path: str = "",
 ) -> tuple[str | None, list[PlaylistEntrySnapshot], list[str]]:
     """Record where a track sits in every music server playlist before an upgrade replaces it."""
 
@@ -45,6 +46,7 @@ async def snapshot_playlists(
         year="",
         duration=duration,
         strict=True,
+        path=path,
     )
 
     if old_track.is_not_found():
@@ -93,6 +95,7 @@ async def _find_upgraded_track(
     track_name: str,
     album_name: str,
     duration: int,
+    path: str = "",
 ) -> ProviderTrack | None:
     for attempt in range(1, TRACK_INDEX_MAX_ATTEMPTS + 1):
         try:
@@ -104,6 +107,7 @@ async def _find_upgraded_track(
                 year="",
                 duration=duration,
                 strict=True,
+                path=path,
             )
         except Exception:
             if attempt == TRACK_INDEX_MAX_ATTEMPTS:
@@ -132,6 +136,7 @@ async def restore_playlists(
     track_name: str,
     album_name: str,
     duration: int,
+    path: str = "",
 ) -> tuple[int, list[str]]:
     """Put the upgraded track back at its recorded positions in playlists."""
 
@@ -145,6 +150,7 @@ async def restore_playlists(
         track_name=track_name,
         album_name=album_name,
         duration=duration,
+        path=path,
     )
 
     if not new_track:

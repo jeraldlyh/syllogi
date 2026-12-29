@@ -103,6 +103,7 @@ class TestSnapshotPlaylists:
                 track_name="Song",
                 album_name="Album",
                 duration=300,
+                path="Artist/Album/Track.mp3",
             )
 
         assert old_id == "old-track"
@@ -115,6 +116,7 @@ class TestSnapshotPlaylists:
             "year": "",
             "duration": 300,
             "strict": True,
+            "path": "Artist/Album/Track.mp3",
         }
         assert [
             call.kwargs for call in provider.get_playlist_entries.await_args_list
@@ -1032,6 +1034,146 @@ class TestRestorePlaylists:
         assert find_track.await_count == TRACK_INDEX_MAX_ATTEMPTS
         assert sleep.await_count == TRACK_INDEX_MAX_ATTEMPTS - 1
         provider.get_playlist_entries.assert_not_awaited()
+
+    async def test_jellyfin_scan_both_matches_prefers_new_path(self):
+        provider = _make_provider()
+        provider.supports_safe_entry_removal = False
+        provider.track_ids_change_on_path_change = True
+        provider.search_track = AsyncMock(
+            return_value=[
+                ProviderTrack(
+                    id="old-id",
+                    track_name="Song",
+                    album_name="Album",
+                    artists=["Artist"],
+                    duration_ticks=300 * 10_000_000,
+                    year="2024",
+                    path="/media/downloads/Artist/Album/Song.mp3",
+                ),
+                ProviderTrack(
+                    id="new-id",
+                    track_name="Song",
+                    album_name="Album",
+                    artists=["Artist"],
+                    duration_ticks=300 * 10_000_000,
+                    year="2024",
+                    path="/media/downloads/Artist/Album/Song.flac",
+                ),
+            ]
+        )
+        provider.get_playlist_entries = AsyncMock(
+            side_effect=[
+                [_entry("1", "track-a"), _entry("2", "track-b")],
+                [
+                    _entry("1", "track-a"),
+                    _entry("2", "new-id"),
+                    _entry("3", "track-b"),
+                ],
+            ]
+        )
+
+        with patch("lib.playlist_restore.asyncio.sleep", AsyncMock()):
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-id",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+                path="Artist/Album/Song.flac",
+            )
+
+        assert restored == 1
+        assert failed == []
+        provider.insert_playlist_entry.assert_awaited_once_with(
+            playlist_id="pl-1",
+            owner_id="user-1",
+            track_id="new-id",
+            index=1,
+        )
+
+    async def test_retries_until_new_path_is_indexed_instead_of_using_duplicate(self):
+        provider = _make_provider()
+        provider.supports_safe_entry_removal = False
+        provider.track_ids_change_on_path_change = True
+        duplicate = ProviderTrack(
+            id="duplicate-id",
+            track_name="Song",
+            album_name="Album",
+            artists=["Artist"],
+            duration_ticks=300 * 10_000_000,
+            year="2024",
+            path="/media/downloads/Artist/Album Copy/Song.flac",
+        )
+        new_track = ProviderTrack(
+            id="new-id",
+            track_name="Song",
+            album_name="Album",
+            artists=["Artist"],
+            duration_ticks=300 * 10_000_000,
+            year="2024",
+            path="/media/downloads/Artist/Album/Song.flac",
+        )
+        provider.search_track = AsyncMock(side_effect=[[duplicate], [new_track]])
+        provider.get_playlist_entries = AsyncMock(
+            side_effect=[
+                [_entry("1", "track-a"), _entry("2", "track-b")],
+                [
+                    _entry("1", "track-a"),
+                    _entry("2", "new-id"),
+                    _entry("3", "track-b"),
+                ],
+            ]
+        )
+
+        with patch("lib.playlist_restore.asyncio.sleep", AsyncMock()) as sleep:
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-id",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+                path="Artist/Album/Song.flac",
+            )
+
+        assert restored == 1
+        assert failed == []
+        assert provider.search_track.await_count == 2
+        sleep.assert_awaited_once_with(TRACK_INDEX_RETRY_DELAY_SECONDS)
+        provider.insert_playlist_entry.assert_awaited_once_with(
+            playlist_id="pl-1",
+            owner_id="user-1",
+            track_id="new-id",
+            index=1,
+        )
+
+    async def test_passes_library_path_to_find_track(self):
+        provider = _make_provider()
+        provider.get_playlist_entries = AsyncMock(
+            return_value=[_entry("1", "track-a"), _entry("2", "new-track")]
+        )
+
+        with patch(
+            "lib.playlist_restore.find_track",
+            AsyncMock(return_value=_make_track("new-track")),
+        ) as find_track:
+            restored, failed = await restore_playlists(
+                provider,
+                [_make_snapshot(index=1)],
+                old_track_id="old-track",
+                artist_name="Artist",
+                track_name="Song",
+                album_name="Album",
+                duration=300,
+                path="Artist/Album/Track.flac",
+            )
+
+        assert restored == 1
+        assert failed == []
+        assert find_track.await_args.kwargs["path"] == "Artist/Album/Track.flac"
 
     async def test_navidrome_accepts_unchanged_track_id_without_retry(self):
         provider = _make_provider()

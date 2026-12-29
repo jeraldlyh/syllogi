@@ -1,4 +1,5 @@
 import logging
+import unicodedata
 from collections.abc import Callable
 from difflib import SequenceMatcher
 
@@ -91,6 +92,23 @@ def _artist_credit_matches(artist_name: str, server_artists: list[str]) -> bool:
 
     joined_credit = normalize(" ".join(server_artists))
     return bool(joined_credit and normalized_artist == joined_credit)
+
+
+def _path_components(path: str) -> tuple[str, ...]:
+    normalized = unicodedata.normalize("NFC", path).replace("\\", "/")
+    return tuple(component for component in normalized.split("/") if component)
+
+
+def _path_ends_with(track_path: str, relative_path: str) -> bool:
+    if not track_path or not relative_path:
+        return False
+
+    track_components = _path_components(track_path)
+    relative_components = _path_components(relative_path)
+    if not relative_components or len(track_components) < len(relative_components):
+        return False
+
+    return track_components[-len(relative_components) :] == relative_components
 
 
 def _similarity_score(a: str, b: str) -> float:
@@ -188,6 +206,7 @@ async def find_track(
     year: str,
     duration: int,
     strict: bool = False,
+    path: str = "",
 ) -> ProviderTrack:
     """Find the best matching track in the music provider based on the provided metadata."""
 
@@ -197,6 +216,7 @@ async def find_track(
         album=album_name,
         year=year,
     )
+    matched_ids: set[str] = set()
     best_match, best_score = None, 0.0
 
     for provider_track in provider_tracks:
@@ -217,6 +237,14 @@ async def find_track(
         ):
             continue
 
+        if (
+            strict
+            and path
+            and provider_track.path
+            and not _path_ends_with(provider_track.path, path)
+        ):
+            continue
+
         score = _score_track(
             track=provider_track,
             artist_name=artist_name,
@@ -225,9 +253,19 @@ async def find_track(
             year=year,
             duration=duration,
         )
+        if strict:
+            matched_ids.add(provider_track.id)
+
         if score > best_score:
             best_score = score
             best_match = provider_track
+
+    if strict and len(matched_ids) > 1:
+        logger.warning(
+            f"Ambiguous strict match for '{artist_name}' - '{track_name}': "
+            f"{len(matched_ids)} distinct track IDs matched"
+        )
+        best_match = None
 
     if best_match and (strict or best_score >= MIN_MATCH_SCORE):
         return best_match

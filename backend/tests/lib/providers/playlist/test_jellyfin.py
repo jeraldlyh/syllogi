@@ -698,6 +698,31 @@ class TestSearchTrack:
 
         assert tracks == []
 
+    @respx.mock
+    async def test_includes_item_path(self):
+        respx.get(f"{_JELLYFIN_URL}/Items").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "Items": [
+                        {
+                            "Id": "item-1",
+                            "Name": "Song",
+                            "Artists": ["Artist"],
+                            "Path": "/media/downloads/Artist/Album/Song.flac",
+                        }
+                    ]
+                },
+            )
+        )
+
+        provider = _make_provider()
+        tracks = await provider.search_track(
+            artist_name="Artist", title="Song", album="Album", year="2026"
+        )
+
+        assert tracks[0].path == "/media/downloads/Artist/Album/Song.flac"
+
 
 class TestUpdatePlaylistImage:
     @respx.mock

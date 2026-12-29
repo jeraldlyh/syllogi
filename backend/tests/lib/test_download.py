@@ -320,7 +320,7 @@ class TestUpgradeNonLosslessTracks:
 
 
 class TestUpgradeTrack:
-    async def test_returns_false_when_slskd_not_configured(self):
+    async def test_returns_none_when_slskd_not_configured(self):
         with _patch_upgrade_mocks(
             is_slskd_configured=MagicMock(return_value=False)
         ) as mocks:
@@ -332,7 +332,7 @@ class TestUpgradeTrack:
                 existing_path="/music/Test Track.mp3",
             )
 
-        assert result is False
+        assert result is None
         mocks["download_track_slskd"].assert_not_awaited()
         mocks["os.remove"].assert_not_called()
 
@@ -346,7 +346,7 @@ class TestUpgradeTrack:
                 existing_path="/music/Test Track.mp3",
             )
 
-        assert result is True
+        assert result == "/music/Test Track.flac"
         mocks["download_track_slskd"].assert_awaited_once_with(
             artist_name="Test Artist",
             track_name="Test Track",
@@ -448,7 +448,7 @@ class TestUpgradeTrack:
                 existing_path=existing_path,
             )
 
-        assert result is True
+        assert result == "/music/Track.FLAC"
         mocks["carry_over_metadata"].assert_awaited_once_with(
             existing_path,
             "/music/Track.FLAC",
@@ -488,7 +488,7 @@ class TestUpgradeTrack:
                 existing_path="/music/Test Track.mp3",
             )
 
-        assert result is False
+        assert result is None
         mocks["os.remove"].assert_not_called()
 
     async def test_does_not_remove_lossless_existing_file(self):
@@ -501,10 +501,10 @@ class TestUpgradeTrack:
                 existing_path="/music/Test Track.flac",
             )
 
-        assert result is True
+        assert result == "/music/Test Track.flac"
         mocks["os.remove"].assert_not_called()
 
-    async def test_returns_true_when_removing_existing_file_fails(self):
+    async def test_returns_path_when_removing_existing_file_fails(self):
         with _patch_upgrade_mocks(
             **{"os.remove": MagicMock(side_effect=OSError("busy"))}
         ) as mocks:
@@ -516,7 +516,7 @@ class TestUpgradeTrack:
                 existing_path="/music/Test Track.mp3",
             )
 
-        assert result is True
+        assert result == "/music/Test Track.flac"
         mocks["os.remove"].assert_called_once_with("/music/Test Track.mp3")
 
 
@@ -536,7 +536,7 @@ def _make_upgrade_session(**overrides) -> UpgradeSession:
 def _patch_upgrade_task_mocks(
     *,
     upgrade_session: UpgradeSession | None = None,
-    upgrade_result: bool = True,
+    upgrade_result: str | None = "/downloads/Test Artist/Test Album/Test Track.flac",
     upgrade_error: Exception | None = None,
     snapshot_result: tuple[str | None, list[PlaylistEntrySnapshot], list[str]] = (
         "old-track-id",
@@ -642,6 +642,7 @@ class TestUpgradeTrackTask:
             track_name="Test Track",
             album_name="Test Album",
             duration=300,
+            path="Test Artist/Test Album/Test Track.mp3",
         )
         restore.assert_awaited_once_with(
             provider,
@@ -651,14 +652,52 @@ class TestUpgradeTrackTask:
             track_name="Test Track",
             album_name="Test Album",
             duration=300,
+            path="Test Artist/Test Album/Test Track.flac",
         )
         sweep.assert_called_once_with(force=True)
+
+    async def test_completes_when_new_path_cannot_be_made_relative(self):
+        upgrade_session = _make_upgrade_session()
+
+        with (
+            _patch_upgrade_task_mocks(upgrade_session=upgrade_session) as (
+                session,
+                _upgrade,
+                provider,
+                _sweep,
+                _snapshot,
+                restore,
+            ),
+            patch("lib.download.get_library_directory", side_effect=OSError("gone")),
+        ):
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.error_message is None
+        restore.assert_awaited_once_with(
+            provider,
+            [],
+            old_track_id="old-track-id",
+            artist_name="Test Artist",
+            track_name="Test Track",
+            album_name="Test Album",
+            duration=300,
+            path="",
+        )
 
     async def test_marks_failed_when_no_lossless_match(self):
         upgrade_session = _make_upgrade_session()
 
         with _patch_upgrade_task_mocks(
-            upgrade_session=upgrade_session, upgrade_result=False
+            upgrade_session=upgrade_session, upgrade_result=None
         ) as (session, upgrade, provider, sweep, snapshot, restore):
             await upgrade_track_task(
                 provider=provider,
@@ -765,7 +804,8 @@ class TestUpgradeTrackTask:
                 order.append("snapshot") or ("old-track-id", [snapshot_entry], [])
             )
             upgrade.side_effect = lambda *args, **kwargs: (
-                order.append("upgrade") or True
+                order.append("upgrade")
+                or "/downloads/Test Artist/Test Album/Test Track.flac"
             )
             provider.wait_for_rescan.side_effect = lambda *args, **kwargs: order.append(
                 "wait_for_rescan"
@@ -803,6 +843,7 @@ class TestUpgradeTrackTask:
             track_name="Test Track",
             album_name="Test Album",
             duration=300,
+            path="Test Artist/Test Album/Test Track.flac",
         )
 
     async def test_records_playlist_failure_in_error_message_without_failing_session(
@@ -901,6 +942,7 @@ class TestUpgradeTrackTask:
             track_name="Test Track",
             album_name="Test Album",
             duration=300,
+            path="Test Artist/Test Album/Test Track.flac",
         )
         sweep.assert_called_once_with(force=True)
 
@@ -909,7 +951,7 @@ class TestUpgradeTrackTask:
 
         with _patch_upgrade_task_mocks(
             upgrade_session=upgrade_session,
-            upgrade_result=False,
+            upgrade_result=None,
             snapshot_error=RuntimeError("snapshot boom"),
         ) as (session, _upgrade, provider, _sweep, _snapshot, restore):
             await upgrade_track_task(
@@ -1025,7 +1067,7 @@ class TestUpgradeTrackTask:
         assert result is not None
         assert result.status == UpgradeSessionStatus.completed
         assert result.error_message == (
-            "Could not find track on the music server; playlists were not updated"
+            "Could not identify the track on the music server; playlists were not updated"
         )
 
     async def test_rolls_back_session_before_final_update_after_db_error(self):

@@ -41,6 +41,7 @@ class ProviderTrack:
     artists: list[str] = field(default_factory=list)
     duration_ticks: int = 0
     year: str = ""
+    path: str = ""
 
     def is_not_found(self) -> bool:
         return not self.id
@@ -55,6 +56,7 @@ class ProviderTrack:
             "artists": self.artists,
             "duration_ticks": self.duration_ticks,
             "year": self.year,
+            "path": self.path,
         }
 
 

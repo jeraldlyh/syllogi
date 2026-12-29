@@ -460,6 +460,7 @@ class JellyfinProvider(MusicPlaylistProvider):
                 artists=item.get("Artists", []),
                 duration_ticks=item.get("CumulativeRunTimeTicks", 0),
                 year=str(item.get("ProductionYear", "")),
+                path=item.get("Path", ""),
             )
             for item in data
         ]
