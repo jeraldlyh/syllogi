@@ -6,6 +6,7 @@ from lib.models.provider import ProviderAuthError
 from lib.utils import (
     as_list,
     convert_seconds_to_readable_time,
+    find_downloaded_file,
     format_exception,
     get_clean_name,
     get_existing_track_path,
@@ -202,6 +203,45 @@ class TestExistingTrackLookup:
         target.write_bytes(b"audio")
 
         assert get_existing_track_path("Artist", "Track", "Album") == str(target)
+
+
+class TestFindDownloadedFile:
+    def test_accepts_duplicate_suffixed_stem_with_matching_extension_and_size(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+        target = incoming / "Song (1).flac"
+        target.write_bytes(b"flac")
+
+        result = find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4)
+
+        assert result == str(target)
+
+    def test_rejects_different_extension(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Song.mp3").write_bytes(b"mp3!")
+
+        assert find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4) is None
+
+    def test_rejects_different_size(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Other" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Song.flac").write_bytes(b"other-size")
+
+        assert find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4) is None
+
+    def test_rejects_stem_that_only_starts_with_target(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Songwriter.flac").write_bytes(b"flac")
+
+        assert find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4) is None
 
 
 class TestFormatException:

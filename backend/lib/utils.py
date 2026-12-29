@@ -201,27 +201,83 @@ def is_track_lossless(artist_name: str, track_name: str, album_name: str = "") -
     return any(Path(p).suffix.lower() in LOSSLESS_EXTENSIONS for p in existing_paths)
 
 
-def find_downloaded_file(filename: str) -> str | None:
-    """Find a file in DOWNLOAD_DIR by its basename.
+def normalize_file_path(path: str) -> str:
+    """Normalize a path for robust comparison across symlinks and Unicode forms."""
 
-    Returns the full local path if exactly one match is found, None otherwise.
-    """
+    return unicodedata.normalize("NFC", os.path.realpath(path))
+
+
+def find_downloaded_files(
+    filename: str,
+    size: int | None = None,
+    exclude: set[str] | None = None,
+) -> list[str]:
+    """Find files in DOWNLOAD_DIR matching a download's stem, extension and optional size."""
 
     download_dir = str(get_environment_variable("DOWNLOAD_DIR"))
     basename = os.path.basename(filename.replace("\\", "/"))
     stem = Path(basename).stem
+    extension = Path(basename).suffix.lower()
+    excluded = {normalize_file_path(path) for path in exclude or set()}
 
-    matches = glob.glob(
-        os.path.join(glob.escape(download_dir), "**", glob.escape(stem) + "*.*"),
+    candidates = glob.glob(
+        os.path.join(glob.escape(download_dir), "**", glob.escape(stem) + "*"),
         recursive=True,
     )
+    matches: list[str] = []
+
+    for candidate in candidates:
+        candidate_path = Path(candidate)
+        if not candidate_path.is_file():
+            continue
+
+        if candidate_path.suffix.lower() != extension:
+            continue
+
+        if candidate_path.stem != stem:
+            if not candidate_path.stem.startswith(stem):
+                continue
+
+            remainder = candidate_path.stem[len(stem) :]
+            if not remainder or remainder[0] not in " ([_-":
+                continue
+
+        if normalize_file_path(candidate) in excluded:
+            continue
+
+        if size is not None:
+            try:
+                if candidate_path.stat().st_size != size:
+                    continue
+            except OSError:
+                continue
+
+        matches.append(candidate)
+
+    return sorted(matches)
+
+
+def find_downloaded_file(
+    filename: str, size: int, exclude: set[str] | None = None
+) -> str | None:
+    """Find a downloaded file in DOWNLOAD_DIR by its basename, extension and size.
+
+    Returns the full local path if exactly one match is found, None otherwise.
+    """
+
+    matches = find_downloaded_files(filename=filename, size=size, exclude=exclude)
 
     if len(matches) == 1:
         return matches[0]
 
     if len(matches) > 1:
+        basename = os.path.basename(filename.replace("\\", "/"))
+        stem = Path(basename).stem
+        extension = Path(basename).suffix.lower()
+        download_dir = str(get_environment_variable("DOWNLOAD_DIR"))
         logger.warning(
-            f"Ambiguous: {len(matches)} files matching '{stem}.*' found in {download_dir}"
+            f"Ambiguous: {len(matches)} files matching '{stem}*{extension}' with size "
+            f"{size} found in {download_dir}"
         )
     return None
 

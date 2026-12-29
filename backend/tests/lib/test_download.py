@@ -90,8 +90,7 @@ def _patch_upgrade_mocks(**overrides):
         "is_track_lossless": MagicMock(return_value=False),
         "get_existing_track_path": MagicMock(return_value="/music/Test Track.mp3"),
         "os.remove": MagicMock(),
-        "download_track_slskd": AsyncMock(return_value=True),
-        "get_download_path": MagicMock(return_value="/music/Test Track"),
+        "download_track_slskd": AsyncMock(return_value="/music/Test Track.flac"),
         "os.path.exists": MagicMock(return_value=True),
         "carry_over_metadata": AsyncMock(),
     }
@@ -414,11 +413,8 @@ class TestUpgradeTrack:
 
         with (
             _patch_upgrade_mocks(
-                get_download_path=MagicMock(return_value="/music/Missing"),
-                **{
-                    "os.path.exists": MagicMock(return_value=False),
-                    "glob.glob": MagicMock(return_value=[]),
-                },
+                download_track_slskd=AsyncMock(return_value="/music/Missing.flac"),
+                **{"os.path.exists": MagicMock(return_value=False)},
             ) as mocks,
             pytest.raises(
                 LosslessUpgradeError,
@@ -436,17 +432,11 @@ class TestUpgradeTrack:
         mocks["carry_over_metadata"].assert_not_awaited()
         mocks["os.remove"].assert_not_called()
 
-    async def test_glob_fallback_picks_uppercase_flac(self):
+    async def test_tags_and_removes_only_exact_downloaded_path(self):
         existing_path = "/music/Track.mp3"
 
         with _patch_upgrade_mocks(
-            get_download_path=MagicMock(return_value="/music/Track"),
-            **{
-                "os.path.exists": MagicMock(return_value=False),
-                "glob.glob": MagicMock(
-                    return_value=["/music/Track.FLAC", "/music/Track.mp3"]
-                ),
-            },
+            download_track_slskd=AsyncMock(return_value="/music/Track.FLAC"),
         ) as mocks:
             result = await upgrade_track(
                 artist_name="Test Artist",

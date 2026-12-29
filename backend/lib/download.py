@@ -1,4 +1,3 @@
-import glob
 import logging
 import os
 import uuid
@@ -29,7 +28,6 @@ from lib.track import find_track
 from lib.utils import (
     LOSSLESS_EXTENSIONS,
     format_exception,
-    get_download_path,
     get_existing_track_path,
     get_now,
     is_track_exists_in_path,
@@ -170,7 +168,7 @@ async def upgrade_track(
             "A FLAC file already exists at the target; refusing to overwrite it"
         )
 
-    is_success = await download_track_slskd(
+    flac_path = await download_track_slskd(
         artist_name=artist_name,
         track_name=track_name,
         album_name=album_name,
@@ -178,25 +176,13 @@ async def upgrade_track(
         lossless_only=True,
     )
 
-    if not is_success:
+    if not flac_path:
         logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED, keeping original file")
         return False
 
-    download_path = get_download_path(artist_name, track_name, album_name)
-    flac_path = f"{download_path}.flac"
-
-    if not os.path.exists(flac_path):
-        matches = glob.glob(f"{glob.escape(download_path)}.*")
-        flac_path = next(
-            (
-                path
-                for path in matches
-                if Path(path).suffix.lower() in LOSSLESS_EXTENSIONS
-            ),
-            "",
-        )
-
-    if not flac_path:
+    if Path(flac_path).suffix.lower() not in LOSSLESS_EXTENSIONS or not os.path.exists(
+        flac_path
+    ):
         raise LosslessUpgradeError(
             "Lossless download finished but the FLAC file could not be located; original file kept"
         )

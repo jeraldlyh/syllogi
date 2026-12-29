@@ -13,8 +13,10 @@ from lib.models.slskd import (
 from lib.slskd import (
     HEALTH_CHECK_TIMEOUT,
     _cleanup_empty_dirs,
+    _delete_downloaded_file,
     _get_ranked_candidates,
     _rename_slskd_download,
+    download_track_slskd,
     is_slskd_reachable,
 )
 
@@ -296,13 +298,18 @@ class TestGetRankedCandidates:
         assert candidates == []
 
 
-def _make_download_file(local_path: str) -> SlskdDownloadFile:
+def _make_download_file(
+    local_path: str,
+    *,
+    filename: str = "/music/Artist/Track.flac",
+    size: int = 4,
+) -> SlskdDownloadFile:
     return SlskdDownloadFile(
         id="1",
         username="user1",
         direction="Download",
-        filename="/music/Artist/Track.flac",
-        size=4,
+        filename=filename,
+        size=size,
         start_offset=0,
         state="Completed, Succeeded",
         state_description="",
@@ -344,7 +351,7 @@ class TestRenameSlskdDownload:
             lossless_only=True,
         )
 
-        assert result is True
+        assert result == str(target_dir / "Track.flac")
         assert (target_dir / "Track.flac").exists()
         assert mp3.exists()
         assert not source.exists()
@@ -371,10 +378,271 @@ class TestRenameSlskdDownload:
             album_name="",
         )
 
-        assert result is True
+        assert result == str(mp3)
         assert not (target_dir / "Track.flac").exists()
         assert source.exists()
         assert mp3.exists()
+
+    async def test_lossless_only_refuses_to_overwrite_existing_flac(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        incoming_dir = tmp_path / "incoming"
+        incoming_dir.mkdir()
+        source = incoming_dir / "Track.flac"
+        source.write_bytes(b"new!")
+
+        target_dir = tmp_path / "Artist"
+        target_dir.mkdir()
+        existing = target_dir / "Track.flac"
+        existing.write_bytes(b"old")
+
+        result = await _rename_slskd_download(
+            downloaded_file=_make_download_file(str(source)),
+            artist_name="Artist",
+            track_name="Track",
+            album_name="",
+            lossless_only=True,
+        )
+
+        assert result is None
+        assert existing.read_bytes() == b"old"
+        assert source.exists()
+
+    async def test_fallback_does_not_move_wrong_extension_or_size(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        library_dir = tmp_path / "Artist" / "Album"
+        library_dir.mkdir(parents=True)
+        original = library_dir / "Song.mp3"
+        original.write_bytes(b"mp3!")
+
+        result = await _rename_slskd_download(
+            downloaded_file=_make_download_file(
+                str(tmp_path / "missing" / "Song.flac"),
+                filename="Music\\Artist\\Album\\Song.flac",
+                size=4,
+            ),
+            artist_name="Artist",
+            track_name="Song",
+            album_name="Album",
+            lossless_only=True,
+        )
+
+        assert result is None
+        assert original.read_bytes() == b"mp3!"
+
+    async def test_fallback_does_not_move_other_library_copy_with_different_size(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        library_dir = tmp_path / "Other" / "Album"
+        library_dir.mkdir(parents=True)
+        other_copy = library_dir / "Song.flac"
+        other_copy.write_bytes(b"other-library-copy")
+
+        result = await _rename_slskd_download(
+            downloaded_file=_make_download_file(
+                str(tmp_path / "missing" / "Song.flac"),
+                filename="Music\\Artist\\Album\\Song.flac",
+                size=4,
+            ),
+            artist_name="Artist",
+            track_name="Song",
+            album_name="Album",
+            lossless_only=True,
+        )
+
+        assert result is None
+        assert other_copy.exists()
+
+    async def test_delete_downloaded_file_does_not_delete_wrong_extension(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        library_dir = tmp_path / "Artist" / "Album"
+        library_dir.mkdir(parents=True)
+        original = library_dir / "Song.mp3"
+        original.write_bytes(b"mp3!")
+
+        _delete_downloaded_file(
+            _make_download_file(
+                str(tmp_path / "missing" / "Song.flac"),
+                filename="Music\\Artist\\Album\\Song.flac",
+                size=4,
+            )
+        )
+
+        assert original.exists()
+
+    async def test_download_returns_target_when_written_directly_with_empty_album(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        target = tmp_path / "Artist" / "Track.flac"
+        target.parent.mkdir(parents=True)
+        content = b"flac"
+
+        def _on_queue():
+            target.write_bytes(content)
+
+        _mock_slskd_download(
+            monkeypatch,
+            filename="share\\Artist\\Track.flac",
+            size=len(content),
+            local_path=str(target),
+            on_queue=_on_queue,
+        )
+
+        result = await download_track_slskd(
+            artist_name="Artist",
+            track_name="Track",
+            album_name="",
+            duration=355,
+            lossless_only=True,
+        )
+
+        assert result == str(target)
+        assert target.read_bytes() == content
+
+    async def test_download_skips_preexisting_guessed_local_path(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        library_dir = tmp_path / "Queen"
+        library_dir.mkdir()
+        library_file = library_dir / "Bohemian Rhapsody.flac"
+        old_content = b"old-library-flac!"
+        library_file.write_bytes(old_content)
+        new_content = b"new-download-flac"
+        suffixed = library_dir / "Bohemian Rhapsody (1).flac"
+
+        def _on_queue():
+            suffixed.write_bytes(new_content)
+
+        _mock_slskd_download(
+            monkeypatch,
+            filename="share\\Queen\\Bohemian Rhapsody.flac",
+            size=len(new_content),
+            local_path=str(library_file),
+            on_queue=_on_queue,
+        )
+
+        result = await download_track_slskd(
+            artist_name="Queen",
+            track_name="Bohemian Rhapsody",
+            album_name="A Night at the Opera",
+            duration=355,
+            lossless_only=True,
+        )
+
+        target = library_dir / "A Night at the Opera" / "Bohemian Rhapsody.flac"
+        assert result == str(target)
+        assert library_file.read_bytes() == old_content
+        assert target.read_bytes() == new_content
+
+    async def test_download_refusal_keeps_other_library_file(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+
+        library_dir = tmp_path / "Queen"
+        library_dir.mkdir()
+        library_file = library_dir / "Bohemian Rhapsody.flac"
+        old_content = b"old-library-flac!"
+        library_file.write_bytes(old_content)
+        target = library_dir / "A Night at the Opera" / "Bohemian Rhapsody.flac"
+        target.parent.mkdir()
+        target_content = b"different-target!"
+        target.write_bytes(target_content)
+        new_content = b"new-download-flac"
+        suffixed = library_dir / "Bohemian Rhapsody (1).flac"
+
+        def _on_queue():
+            suffixed.write_bytes(new_content)
+
+        _mock_slskd_download(
+            monkeypatch,
+            filename="share\\Queen\\Bohemian Rhapsody.flac",
+            size=len(new_content),
+            local_path=str(library_file),
+            on_queue=_on_queue,
+        )
+
+        result = await download_track_slskd(
+            artist_name="Queen",
+            track_name="Bohemian Rhapsody",
+            album_name="A Night at the Opera",
+            duration=355,
+            lossless_only=True,
+        )
+
+        assert result is None
+        assert library_file.read_bytes() == old_content
+        assert target.read_bytes() == target_content
+        assert not suffixed.exists()
+
+
+def _mock_slskd_download(
+    monkeypatch,
+    *,
+    filename: str,
+    size: int,
+    local_path: str,
+    on_queue,
+) -> None:
+    monkeypatch.setattr(
+        slskd_module, "_search_slskd_track", AsyncMock(return_value="search-1")
+    )
+    monkeypatch.setattr(
+        slskd_module, "_is_slskd_search_completed", AsyncMock(return_value=True)
+    )
+    search_result = SlskdSearchResult(
+        username="peer",
+        files=[
+            SlskdSearchFile(
+                filename=filename,
+                size=size,
+                is_locked=False,
+                length=355,
+            )
+        ],
+        has_free_upload_slot=True,
+        locked_file_count=0,
+        queue_length=0,
+        token=1,
+        upload_speed=1,
+    )
+    monkeypatch.setattr(
+        slskd_module,
+        "_get_slskd_search_results",
+        AsyncMock(return_value=[search_result]),
+    )
+
+    async def _queue(*args, **kwargs):
+        on_queue()
+        return True
+
+    monkeypatch.setattr(slskd_module, "_queue_download", AsyncMock(side_effect=_queue))
+    monkeypatch.setattr(
+        slskd_module, "_is_download_completed", AsyncMock(return_value=True)
+    )
+    downloaded_file = _make_download_file(local_path, filename=filename, size=size)
+    monkeypatch.setattr(
+        slskd_module,
+        "_get_downloaded_file",
+        AsyncMock(return_value=downloaded_file),
+    )
+    monkeypatch.setattr(slskd_module, "_delete_slskd_search", AsyncMock())
+    monkeypatch.setattr(slskd_module, "_delete_slskd_download", AsyncMock())
+    monkeypatch.setattr(slskd_module, "set_media_permissions", lambda path: None)
 
 
 class TestCleanupEmptyDirs:
