@@ -5,9 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from mutagen.flac import FLAC, Picture
+from mutagen.id3 import TIT2, TPE1, TPE2, TPOS, TRCK
 from mutagen.mp3 import MP3
 from mutagen.oggopus import OggOpus
 
+from lib.download import LosslessUpgradeError, upgrade_track
 from lib.models.library import AudioTags, CoverArtCandidate, LyricsCandidate
 from lib.tagger import (
     carry_over_metadata,
@@ -508,6 +510,7 @@ class TestCarryOverMetadata:
         with (
             patch("lib.tagger.read_audio_tags", side_effect=read_tags),
             patch("lib.tagger.read_cover_art", return_value=None),
+            patch("lib.tagger._read_carry_over_tags", return_value={}),
             patch("lib.tagger.write_audio_tags", new=write),
             patch("lib.tagger.write_cover_art"),
             patch("lib.tagger.ensure_cover_art", new=ensure),
@@ -550,6 +553,7 @@ class TestCarryOverMetadata:
         with (
             patch("lib.tagger.read_audio_tags", return_value=(AudioTags(), 0)),
             patch("lib.tagger.read_cover_art", side_effect=read_cover),
+            patch("lib.tagger._read_carry_over_tags", return_value={}),
             patch("lib.tagger.write_audio_tags"),
             patch("lib.tagger.write_cover_art", new=write_cover),
             patch("lib.tagger.ensure_cover_art", new=AsyncMock(return_value=True)),
@@ -578,6 +582,7 @@ class TestCarryOverMetadata:
         with (
             patch("lib.tagger.read_audio_tags", return_value=(AudioTags(), 0)),
             patch("lib.tagger.read_cover_art", side_effect=read_cover),
+            patch("lib.tagger._read_carry_over_tags", return_value={}),
             patch("lib.tagger.write_audio_tags"),
             patch("lib.tagger.write_cover_art", new=write_cover),
             patch("lib.tagger.ensure_cover_art", new=ensure),
@@ -614,6 +619,310 @@ class TestCarryOverMetadata:
             )
 
         write.assert_not_called()
+
+
+class TestCarryOverMinimal:
+    @staticmethod
+    def _file(tmp_path, name: str, extension: str):
+        path = tmp_path / name
+        path.write_bytes(base64.b64decode(_AUDIO_FIXTURES[extension]))
+        return path
+
+    def _flac(self, tmp_path, tags=None, name="target.flac"):
+        path = self._file(tmp_path, name, ".flac")
+        audio = FLAC(str(path))
+        audio.delete()
+        audio = FLAC(str(path))
+        if tags:
+            audio.update(tags)
+            audio.save()
+        return path
+
+    def _mp3(self, tmp_path, frames=None, name="source.mp3"):
+        path = self._file(tmp_path, name, ".mp3")
+        audio = MP3(str(path))
+        if frames is None:
+            if audio.tags is not None:
+                audio.delete()
+            return path
+        if audio.tags is None:
+            audio.add_tags()
+        audio.tags.clear()
+        for frame in frames:
+            audio.tags.add(frame)
+        audio.save()
+        return path
+
+    def _opus(self, tmp_path, tags, name="source.opus"):
+        path = self._file(tmp_path, name, ".opus")
+        audio = OggOpus(str(path))
+        audio.delete()
+        audio = OggOpus(str(path))
+        audio.update(tags)
+        audio.save()
+        return path
+
+    @staticmethod
+    async def _carry(source, target):
+        with patch("lib.tagger.ensure_cover_art", new=AsyncMock(return_value=True)):
+            await carry_over_metadata(
+                str(source),
+                str(target),
+                artist_name="Main",
+                album_name="Album",
+            )
+
+    @pytest.mark.parametrize("source_kind", ["mp3", "opus"])
+    async def test_conflicting_source_values_win_and_target_aliases_removed(
+        self, tmp_path, source_kind
+    ):
+        if source_kind == "mp3":
+            source = self._mp3(
+                tmp_path,
+                [
+                    TIT2(3, ["Song"]),
+                    TPE1(3, ["Main", "Guest"]),
+                    TPE2(3, ["Album Artist"]),
+                    TRCK(3, ["3/12"]),
+                    TPOS(3, ["1/2"]),
+                ],
+            )
+        else:
+            source = self._opus(
+                tmp_path,
+                {
+                    "title": ["Song"],
+                    "artist": ["Main", "Guest"],
+                    "albumartist": ["Album Artist"],
+                    "tracknumber": ["3/12"],
+                    "discnumber": ["1/2"],
+                },
+            )
+        target = self._flac(
+            tmp_path,
+            {
+                "artist": ["Old", "Old2"],
+                "albumartist": ["Old AA"],
+                "album artist": ["Old Alias"],
+                "tracknumber": ["9"],
+                "totaltracks": ["99"],
+                "discnumber": ["7"],
+                "totaldiscs": ["77"],
+                "mood": ["Chill"],
+            },
+        )
+
+        await self._carry(source, target)
+
+        tags = FLAC(str(target)).tags.as_dict()
+        assert tags["artist"] == ["Main", "Guest"]
+        assert tags["albumartist"] == ["Album Artist"]
+        assert "album artist" not in tags
+        assert tags["tracknumber"] == ["3"]
+        assert tags["tracktotal"] == ["12"]
+        assert "totaltracks" not in tags
+        assert tags["discnumber"] == ["1"]
+        assert tags["disctotal"] == ["2"]
+        assert "totaldiscs" not in tags
+        assert tags["mood"] == ["Chill"]
+
+    async def test_target_fills_gaps_and_keeps_full_artist_list(self, tmp_path):
+        source = self._opus(
+            tmp_path,
+            {"title": ["Song"], "tracknumber": ["3"]},
+        )
+        target = self._flac(
+            tmp_path,
+            {
+                "artist": ["Target One", "Target Two"],
+                "albumartist": ["Target AA"],
+                "tracknumber": ["5"],
+                "tracktotal": ["12"],
+                "discnumber": ["4"],
+            },
+        )
+
+        await self._carry(source, target)
+
+        tags = FLAC(str(target)).tags.as_dict()
+        assert tags["artist"] == ["Target One", "Target Two"]
+        assert tags["albumartist"] == ["Target AA"]
+        assert tags["tracknumber"] == ["3"]
+        assert tags["tracktotal"] == ["12"]
+        assert tags["discnumber"] == ["4"]
+
+    async def test_empty_source_values_do_not_wipe_target_values(self, tmp_path):
+        source = self._opus(
+            tmp_path,
+            {
+                "title": ["Song"],
+                "artist": [""],
+                "albumartist": [""],
+                "tracknumber": [""],
+                "discnumber": [""],
+            },
+        )
+        target = self._flac(
+            tmp_path,
+            {
+                "artist": ["Target One", "Target Two"],
+                "albumartist": ["Target AA"],
+                "tracknumber": ["5"],
+                "discnumber": ["2"],
+            },
+        )
+
+        await self._carry(source, target)
+
+        tags = FLAC(str(target)).tags.as_dict()
+        assert tags["artist"] == ["Target One", "Target Two"]
+        assert tags["albumartist"] == ["Target AA"]
+        assert tags["tracknumber"] == ["5"]
+        assert tags["discnumber"] == ["2"]
+
+    async def test_number_splitting_aliases_and_explicit_total(self, tmp_path):
+        source = self._opus(
+            tmp_path,
+            {
+                "title": ["Song"],
+                "artist": ["Main"],
+                "tracknumber": ["03/12"],
+                "totaltracks": ["99"],
+                "discnumber": ["/2"],
+                "album artist": ["Alias AA"],
+            },
+        )
+        target = self._flac(
+            tmp_path,
+            {
+                "tracknumber": ["9"],
+                "tracktotal": ["88"],
+                "totaltracks": ["77"],
+                "discnumber": ["5"],
+                "totaldiscs": ["66"],
+                "albumartist": ["Old"],
+                "album artist": ["Old Alias"],
+            },
+        )
+
+        await self._carry(source, target)
+
+        tags = FLAC(str(target)).tags.as_dict()
+        assert tags["tracknumber"] == ["03"]
+        assert tags["tracktotal"] == ["99"]
+        assert "totaltracks" not in tags
+        assert tags["discnumber"] == ["5"]
+        assert tags["disctotal"] == ["2"]
+        assert "totaldiscs" not in tags
+        assert tags["albumartist"] == ["Alias AA"]
+        assert "album artist" not in tags
+
+    async def test_untagged_mp3_copies_without_error(self, tmp_path):
+        source = self._mp3(tmp_path, frames=None)
+        target = self._flac(
+            tmp_path,
+            {
+                "title": ["Target Title"],
+                "artist": ["Target One", "Target Two"],
+                "tracknumber": ["9"],
+            },
+        )
+
+        await self._carry(source, target)
+
+        tags = FLAC(str(target)).tags.as_dict()
+        assert tags["title"] == ["Target Title"]
+        assert tags["artist"] == ["Target One", "Target Two"]
+        assert tags["tracknumber"] == ["9"]
+
+    @pytest.mark.parametrize(
+        ("number_key", "total_key", "target_number"),
+        [
+            ("tracknumber", "tracktotal", "3/12"),
+            ("discnumber", "disctotal", "2/4"),
+        ],
+    )
+    async def test_target_slash_total_kept_when_source_has_number_without_total(
+        self, tmp_path, number_key, total_key, target_number
+    ):
+        source = self._opus(
+            tmp_path,
+            {"title": ["Song"], number_key: ["7"]},
+            name=f"source-{number_key}.opus",
+        )
+        target = self._flac(
+            tmp_path,
+            {number_key: [target_number]},
+            name=f"target-{number_key}.flac",
+        )
+
+        await self._carry(source, target)
+
+        tags = FLAC(str(target)).tags.as_dict()
+        assert tags[number_key] == ["7"]
+        assert tags[total_key] == [target_number.split("/")[1]]
+
+    async def test_second_flac_save_failure_raises(self, tmp_path):
+        source = self._mp3(tmp_path, [TIT2(3, ["Song"]), TPE1(3, ["Main"])])
+        target = self._flac(tmp_path)
+        original_save = FLAC.save
+        calls = {"count": 0}
+
+        def fail_second_save(self, *args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("second save failed")
+            return original_save(self, *args, **kwargs)
+
+        with (
+            patch("lib.tagger.ensure_cover_art", new=AsyncMock(return_value=True)),
+            patch.object(FLAC, "save", fail_second_save),
+            pytest.raises(OSError, match="second save failed"),
+        ):
+            await carry_over_metadata(
+                str(source),
+                str(target),
+                artist_name="Main",
+                album_name="Album",
+            )
+
+        assert calls["count"] == 2
+
+    @pytest.mark.parametrize(
+        "error", [OSError("disk full"), RuntimeError("unexpected error")]
+    )
+    async def test_upgrade_track_keeps_original_when_carry_over_fails(
+        self, tmp_path, error
+    ):
+        original = self._mp3(tmp_path, [TIT2(3, ["Song"]), TPE1(3, ["Main"])])
+        target = self._flac(tmp_path, name="download.flac")
+        original_bytes = original.read_bytes()
+
+        with (
+            patch("lib.download.is_slskd_configured", return_value=True),
+            patch("lib.download.is_track_lossless", return_value=False),
+            patch(
+                "lib.download.download_track_slskd",
+                new=AsyncMock(return_value=str(target)),
+            ),
+            patch("lib.tagger.write_audio_tags", side_effect=error),
+            patch("lib.tagger.ensure_cover_art", new=AsyncMock(return_value=True)),
+            pytest.raises(
+                LosslessUpgradeError,
+                match="Downloaded FLAC could not be tagged and was removed; original file kept",
+            ),
+        ):
+            await upgrade_track(
+                artist_name="Main",
+                track_name="Song",
+                album_name="Album",
+                duration=200,
+                existing_path=str(original),
+            )
+
+        assert original.exists()
+        assert original.read_bytes() == original_bytes
+        assert not target.exists()
 
 
 class TestEnsureCoverArt:

@@ -46,6 +46,22 @@ ID3_FRAMES = {
     "lyrics": "USLT",
     "musicbrainz_id": "UFID",
 }
+CARRY_OVER_TAGS = {
+    "artist": "ARTIST",
+    "albumartist": "ALBUMARTIST",
+    "tracknumber": "TRACKNUMBER",
+    "tracktotal": "TRACKTOTAL",
+    "totaltracks": "TRACKTOTAL",
+    "discnumber": "DISCNUMBER",
+    "disctotal": "DISCTOTAL",
+    "totaldiscs": "DISCTOTAL",
+}
+MP3_TAGS = {
+    "TPE1": "ARTIST",
+    "TPE2": "ALBUMARTIST",
+    "TRCK": "TRACKNUMBER",
+    "TPOS": "DISCNUMBER",
+}
 
 
 def resolve_existing_path(file_path: str) -> str:
@@ -475,6 +491,41 @@ def remove_cover_art(file_path: str) -> None:
     logger.info(f"Removed cover art: {file_path}")
 
 
+def _tag_key(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def _add_values(values: dict[str, list[str]], field: str, raw: list[str]) -> None:
+    cleaned = [str(item) for item in raw if str(item)]
+    if cleaned:
+        bucket = values.setdefault(field, [])
+        bucket.extend(item for item in dict.fromkeys(cleaned) if item not in bucket)
+
+
+def _read_carry_over_tags(path: str) -> dict[str, list[str]]:
+    values: dict[str, list[str]] = {}
+    if get_extension(path) == ".mp3":
+        audio = MP3(path)
+        for frame in audio.tags.values() if audio.tags else ():
+            field = MP3_TAGS.get(frame.FrameID)
+            if field:
+                _add_values(values, field, frame.text)
+        return values
+    audio = FLAC(path) if get_extension(path) == ".flac" else OggOpus(path)
+    for key, raw in audio.tags.as_dict().items() if audio.tags else ():
+        field = CARRY_OVER_TAGS.get(_tag_key(key))
+        if field:
+            _add_values(values, field, raw)
+    return values
+
+
+def _split_number(values: list[str], explicit_total: list[str]):
+    parts = [value.partition("/") for value in values]
+    numbers = list(dict.fromkeys(part[0].strip() for part in parts if part[0].strip()))
+    totals = list(dict.fromkeys(part[2].strip() for part in parts if part[2].strip()))
+    return numbers, (explicit_total or totals)[:1]
+
+
 async def carry_over_metadata(
     source_path: str,
     target_path: str,
@@ -511,7 +562,44 @@ async def carry_over_metadata(
         musicbrainz_id=original_tags.musicbrainz_id or target_tags.musicbrainz_id,
     )
 
+    source_fields = _read_carry_over_tags(resolve_existing_path(source_path))
+    target_fields = _read_carry_over_tags(resolve_existing_path(target_path))
+    updates: dict[str, list[str]] = {}
+    artist_values = source_fields.get("ARTIST") or target_fields.get("ARTIST")
+
+    if artist_values:
+        updates["ARTIST"] = artist_values
+
+    if source_fields.get("ALBUMARTIST"):
+        updates["ALBUMARTIST"] = source_fields["ALBUMARTIST"]
+
+    for number_field, total_field in (
+        ("TRACKNUMBER", "TRACKTOTAL"),
+        ("DISCNUMBER", "DISCTOTAL"),
+    ):
+        numbers, totals = _split_number(
+            source_fields.get(number_field, []), source_fields.get(total_field, [])
+        )
+
+        if numbers and not totals and not target_fields.get(total_field):
+            totals = _split_number(target_fields.get(number_field, []), [])[1]
+
+        if numbers:
+            updates[number_field] = numbers
+
+        if totals:
+            updates[total_field] = totals
+
     write_audio_tags(target_path, merged)
+
+    if updates:
+        audio = FLAC(resolve_existing_path(target_path))
+        for field, values in updates.items():
+            for key in list(audio.tags.keys()):
+                if CARRY_OVER_TAGS.get(_tag_key(key)) == field:
+                    del audio[key]
+            audio[field] = values
+        audio.save()
 
     if read_cover_art(target_path) is None and original_cover:
         write_cover_art(target_path, *original_cover)

@@ -4,7 +4,6 @@ import uuid
 from pathlib import Path
 
 from fastapi import HTTPException, status
-from mutagen import MutagenError
 
 from db.download_session import get_download_session_by_id, update_download_session
 from db.models.download_session import DownloadSession, DownloadSessionStatus
@@ -199,7 +198,7 @@ async def upgrade_track(
         await carry_over_metadata(
             existing_path, flac_path, artist_name=artist_name, album_name=album_name
         )
-    except (MutagenError, OSError, ValueError) as e:
+    except Exception as e:
         logger.warning(
             f"{formatted_name}: Failed to carry over metadata to {flac_path}: {e}"
         )
