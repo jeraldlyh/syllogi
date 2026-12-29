@@ -45,13 +45,21 @@ class LosslessUpgradeError(Exception):
     """Raised when a lossless upgrade cannot safely replace the original file."""
 
 
-def _format_playlist_error(failed_playlists: list[str]) -> str:
-    message = f"Could not restore to: {', '.join(failed_playlists)}"
-
+def _truncate_error_message(message: str) -> str:
     if len(message) <= MAX_ERROR_MESSAGE_LENGTH:
         return message
 
     return f"{message[: MAX_ERROR_MESSAGE_LENGTH - 1]}…"
+
+
+def _format_playlist_error(failed_playlists: list[str]) -> str:
+    return _truncate_error_message(
+        f"Could not restore to: {', '.join(failed_playlists)}"
+    )
+
+
+def _exception_summary(e: Exception) -> str:
+    return str(e) or type(e).__name__
 
 
 async def download_missing_tracks(
@@ -355,6 +363,10 @@ async def upgrade_track_task(
     """Upgrade a single library track to lossless."""
 
     upgrade_session: UpgradeSession | None = None
+    final_status = UpgradeSessionStatus.failed
+    final_error_message: str | None = None
+    final_restored_playlists = 0
+    final_finished_at = None
 
     with get_isolated_session() as session:
         try:
@@ -365,6 +377,7 @@ async def upgrade_track_task(
                     detail=f"Unable to find upgrade session with ID: {upgrade_session_id}",
                 )
 
+            final_restored_playlists = upgrade_session.restored_playlists
             upgrade_session.status = UpgradeSessionStatus.downloading
             update_upgrade_session(session, upgrade_session)
 
@@ -394,7 +407,21 @@ async def upgrade_track_task(
             )
 
             if is_success:
-                await provider.wait_for_rescan()
+                final_status = UpgradeSessionStatus.completed
+                error_parts: list[str] = []
+
+                if snapshot_failed:
+                    error_parts.append(
+                        "Playlist snapshot failed; playlists were not updated"
+                    )
+
+                rescan_error: str | None = None
+
+                try:
+                    await provider.wait_for_rescan()
+                except Exception as e:
+                    logger.exception("Failed to rescan library after upgrade")
+                    rescan_error = f"Library rescan failed: {_exception_summary(e)}"
 
                 try:
                     restored_count, failed_playlists = await restore_playlists(
@@ -413,41 +440,56 @@ async def upgrade_track_task(
                         dict.fromkeys(snapshot.playlist_name for snapshot in snapshots)
                     )
 
-                upgrade_session.restored_playlists = restored_count
+                final_restored_playlists = restored_count
 
-                if snapshot_failed:
-                    upgrade_session.error_message = (
-                        "Playlist snapshot failed; playlists were not updated"
-                    )
-                elif failed_playlists:
-                    upgrade_session.error_message = _format_playlist_error(
-                        failed_playlists
-                    )
-                else:
-                    upgrade_session.error_message = None
+                if failed_playlists:
+                    error_parts.append(_format_playlist_error(failed_playlists))
 
-                trigger_library_sweep(force=True)
-                upgrade_session.status = UpgradeSessionStatus.completed
+                if rescan_error:
+                    error_parts.append(rescan_error)
+
+                try:
+                    trigger_library_sweep(force=True)
+                except Exception:
+                    logger.exception("Failed to trigger library sweep after upgrade")
+                    error_parts.append("Library sweep failed to start")
+
+                final_error_message = (
+                    _truncate_error_message("; ".join(error_parts))
+                    if error_parts
+                    else None
+                )
             else:
-                upgrade_session.status = UpgradeSessionStatus.failed
-                upgrade_session.error_message = (
+                final_status = UpgradeSessionStatus.failed
+                final_error_message = (
                     "No lossless match found on Soulseek; original file kept"
                 )
 
-            upgrade_session.finished_at = get_now()
+            final_finished_at = get_now()
 
         except LosslessUpgradeError as e:
             logger.warning(f"Upgrade session failed: {e}")
             if upgrade_session:
-                upgrade_session.status = UpgradeSessionStatus.failed
-                upgrade_session.finished_at = get_now()
-                upgrade_session.error_message = str(e)
+                final_status = UpgradeSessionStatus.failed
+                final_finished_at = get_now()
+                final_error_message = _truncate_error_message(str(e))
         except Exception as e:
             logger.exception("Upgrade session failed")
             if upgrade_session:
-                upgrade_session.status = UpgradeSessionStatus.failed
-                upgrade_session.finished_at = get_now()
-                upgrade_session.error_message = format_exception(e)
+                if final_status == UpgradeSessionStatus.completed:
+                    final_error_message = _truncate_error_message(
+                        f"Upgrade completed but a later step failed: "
+                        f"{format_exception(e)}"
+                    )
+                else:
+                    final_status = UpgradeSessionStatus.failed
+                    final_error_message = _truncate_error_message(format_exception(e))
+                final_finished_at = get_now()
         finally:
             if upgrade_session:
+                session.rollback()
+                upgrade_session.status = final_status
+                upgrade_session.finished_at = final_finished_at
+                upgrade_session.error_message = final_error_message
+                upgrade_session.restored_playlists = final_restored_playlists
                 update_upgrade_session(session, upgrade_session)

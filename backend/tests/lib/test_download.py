@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine
 
 from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
@@ -10,6 +11,7 @@ from db.upgrade_session import (
     get_upgrade_session_by_id,
 )
 from lib.download import (
+    MAX_ERROR_MESSAGE_LENGTH,
     LosslessUpgradeError,
     _format_playlist_error,
     download_missing_tracks,
@@ -924,3 +926,104 @@ class TestUpgradeTrackTask:
             "No lossless match found on Soulseek; original file kept"
         )
         restore.assert_not_awaited()
+
+    async def test_rescan_error_still_restores_sweeps_and_completes(self):
+        upgrade_session = _make_upgrade_session()
+        snapshot_entry = PlaylistEntrySnapshot(
+            playlist_id="pl-1",
+            playlist_name="Daily Mix",
+            owner_id="user-1",
+            index=1,
+        )
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            snapshot_result=("old-track-id", [snapshot_entry]),
+            restore_result=(0, ["Daily Mix"]),
+        ) as (session, _upgrade, provider, sweep, _snapshot, restore):
+            provider.wait_for_rescan.side_effect = RuntimeError("rescan boom")
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.finished_at is not None
+        assert result.restored_playlists == 0
+        assert result.error_message is not None
+        assert "rescan boom" in result.error_message
+        assert "Daily Mix" in result.error_message
+        restore.assert_awaited_once()
+        sweep.assert_called_once_with(force=True)
+
+    async def test_rescan_error_message_respects_max_length(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(
+            upgrade_session=upgrade_session,
+            restore_result=(0, ["Daily Mix"]),
+        ) as (session, _upgrade, provider, sweep, _snapshot, _restore):
+            provider.wait_for_rescan.side_effect = RuntimeError("x" * 3000)
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.completed
+        assert result.error_message is not None
+        assert len(result.error_message) == MAX_ERROR_MESSAGE_LENGTH
+        assert "Daily Mix" in result.error_message
+        sweep.assert_called_once_with(force=True)
+
+    async def test_rolls_back_session_before_final_update_after_db_error(self):
+        upgrade_session = _make_upgrade_session()
+
+        with _patch_upgrade_task_mocks(upgrade_session=upgrade_session) as (
+            session,
+            upgrade,
+            provider,
+            _sweep,
+            _snapshot,
+            _restore,
+        ):
+
+            async def poison_db(*args, **kwargs):
+                session.add(
+                    UpgradeSession(
+                        id=upgrade_session.id,
+                        path="Other/Path.mp3",
+                        artist_name="Other",
+                        track_name="Other",
+                        album_name="",
+                        status=UpgradeSessionStatus.pending,
+                    )
+                )
+                with pytest.raises(IntegrityError):
+                    session.commit()
+                raise RuntimeError("db error inside task")
+
+            upgrade.side_effect = poison_db
+            await upgrade_track_task(
+                provider=provider,
+                upgrade_session_id=upgrade_session.id,
+                existing_path="/downloads/Test Artist/Test Album/Test Track.mp3",
+                duration=300,
+            )
+            session.expire_all()
+            result = get_upgrade_session_by_id(session, upgrade_session.id)
+
+        assert result is not None
+        assert result.status == UpgradeSessionStatus.failed
+        assert result.finished_at is not None
+        assert result.error_message is not None
+        assert "db error inside task" in result.error_message
