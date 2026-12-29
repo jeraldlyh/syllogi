@@ -1,6 +1,5 @@
 import logging
 import uuid
-from collections.abc import Awaitable
 from itertools import zip_longest
 from typing import Any
 
@@ -58,19 +57,6 @@ def interleave_tracks(
     return merged
 
 
-async def _skip_on_http_error(
-    coro: Awaitable[list[RecommendationTrack]], description: str
-) -> list[RecommendationTrack]:
-    try:
-        return await coro
-    except httpx.HTTPError as e:
-        if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
-            raise
-
-        logger.warning(f"Skipping {description}: {e}")
-        return []
-
-
 async def get_recommendations(
     recommendation_provider: RecommendationSourceProvider,
     music_provider: MusicPlaylistProvider,
@@ -95,12 +81,9 @@ async def get_recommendations(
     recent_tracks_by_user: dict[str, list[RecommendationTrack]] = {}
 
     for seed_username in seed_usernames:
-        seed_recent_tracks = await _skip_on_http_error(
-            recommendation_provider.get_recent_tracks(
-                username=seed_username,
-                limit=num_recommendations,
-            ),
-            f"recent tracks for {seed_username}",
+        seed_recent_tracks = await recommendation_provider.get_recent_tracks(
+            username=seed_username,
+            limit=num_recommendations,
         )
         recent_tracks_by_user[seed_username] = seed_recent_tracks
 
@@ -108,24 +91,18 @@ async def get_recommendations(
 
     match strategy:
         case RecommendationStrategy.top_tracks:
-            all_tracks = await _skip_on_http_error(
-                recommendation_provider.get_top_tracks(
-                    username=username,
-                    limit=num_recommendations,
-                ),
-                f"top tracks for {username}",
+            all_tracks = await recommendation_provider.get_top_tracks(
+                username=username,
+                limit=num_recommendations,
             )
         case RecommendationStrategy.recent_tracks:
             all_tracks = recent_tracks
         case RecommendationStrategy.mixed:
             recent_limit = round(num_recommendations * 0.5)
 
-            top_tracks = await _skip_on_http_error(
-                recommendation_provider.get_top_tracks(
-                    username=username,
-                    limit=num_recommendations - recent_limit,
-                ),
-                f"top tracks for {username}",
+            top_tracks = await recommendation_provider.get_top_tracks(
+                username=username,
+                limit=num_recommendations - recent_limit,
             )
 
             all_tracks = recent_tracks[:recent_limit] + top_tracks
@@ -135,11 +112,8 @@ async def get_recommendations(
 
             for seed_username in seed_usernames:
                 recent = recent_tracks_by_user[seed_username][:per_user_limit]
-                top = await _skip_on_http_error(
-                    recommendation_provider.get_top_tracks(
-                        username=seed_username, limit=per_user_limit
-                    ),
-                    f"top tracks for {seed_username}",
+                top = await recommendation_provider.get_top_tracks(
+                    username=seed_username, limit=per_user_limit
                 )
                 all_tracks.extend(recent + top)
 
@@ -155,14 +129,20 @@ async def get_recommendations(
         if len(found) >= num_recommended_tracks:
             break
 
-        similar_tracks = await _skip_on_http_error(
-            recommendation_provider.get_similar_tracks(
+        try:
+            similar_tracks = await recommendation_provider.get_similar_tracks(
                 artist_name=track.artist_name,
                 track_name=track.track_name,
                 musicbrainz_id=track.musicbrainz_id,
-            ),
-            f"similar tracks for {track.artist_name} - {track.track_name}",
-        )
+            )
+        except httpx.HTTPError as e:
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+                raise
+
+            logger.warning(
+                f"Skipping similar tracks for {track.artist_name} - {track.track_name}: {e}"
+            )
+            similar_tracks = []
 
         has_missing = False
         for similar_track in similar_tracks:
@@ -249,6 +229,7 @@ async def generate_recommendations_task(
                     f"Unable to find recommendation session: {recommendation_session_id}",
                 )
 
+            recommendation_session.playlist_name = recommendation.playlist_name
             started_at = recommendation_session.started_at
             music_server_user = get_music_server_user_by_username(
                 session=session,
