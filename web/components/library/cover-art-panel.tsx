@@ -1,25 +1,12 @@
-import { TableSkeleton } from "@/components/common/table-skeleton";
-import { Text } from "@/components/common/text";
-import { Button } from "@/components/ui/button";
 import {
   CoverArtCandidate,
   CoverArtQuery,
   useCoverArtCandidates,
 } from "@/hooks/useLibrary";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
-import { Check, ImageOff, Loader2, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { PanelMessage } from "./source-panel";
-
-const SOURCE_LABELS: Record<CoverArtCandidate["source"], string> = {
-  coverartarchive: "Cover Art Archive",
-  deezer: "Deezer",
-};
-
-const candidateKey = (candidate: CoverArtCandidate): string =>
-  `${candidate.source}:${candidate.url}`;
+import { candidateKey, CoverArtCompare } from "./cover-art-compare";
 
 interface IProps {
   path: string;
@@ -39,7 +26,6 @@ export const CoverArtPanel = ({
   onRemoved,
 }: IProps) => {
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [isApplying, setIsApplying] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
   const { data, isLoading, isError } = useCoverArtCandidates(query);
@@ -47,13 +33,8 @@ export const CoverArtPanel = ({
   const candidates = (data ?? []).filter(
     (candidate) => !failed.has(candidateKey(candidate)),
   );
-  const selected = candidates.find(
-    (candidate) => candidateKey(candidate) === selectedKey,
-  );
 
-  const apply = async (): Promise<void> => {
-    if (!selected) return;
-
+  const apply = async (candidate: CoverArtCandidate): Promise<void> => {
     setIsApplying(true);
 
     try {
@@ -61,7 +42,7 @@ export const CoverArtPanel = ({
         method: "PUT",
         service: "library",
         path: "cover-art",
-        body: { path, url: selected.url },
+        body: { path, url: candidate.url },
       });
 
       if (response.statusCode !== 200 || !response.data) {
@@ -71,7 +52,6 @@ export const CoverArtPanel = ({
         return;
       }
 
-      setSelectedKey(null);
       onApplied();
       toast.success("Cover art applied", {
         description: "Cover art updated for this track.",
@@ -116,142 +96,27 @@ export const CoverArtPanel = ({
     }
   };
 
-  const hideCandidate = (key: string): void => {
-    setFailed((previous) => new Set(previous).add(key));
-  };
-
-  const renderCandidates = (): React.JSX.Element => {
-    if (!query) {
-      return (
-        <PanelMessage value="Save artist and album tags to search for cover art." />
-      );
-    }
-
-    if (isLoading) {
-      return <TableSkeleton rows={2} />;
-    }
-
-    if (isError) {
-      return (
-        <PanelMessage value="Cover art services did not respond. Try again in a moment." />
-      );
-    }
-
-    if (candidates.length === 0) {
-      return (
-        <PanelMessage value="No cover art matches the saved artist and album." />
-      );
-    }
-
-    return (
-      <ul className="grid grid-cols-3 gap-2 lg:grid-cols-4">
-        {candidates.map((candidate) => {
-          const key = candidateKey(candidate);
-          const isSelected = key === selectedKey;
-
-          return (
-            <li key={key}>
-              <button
-                type="button"
-                aria-pressed={isSelected}
-                aria-label={`Use ${SOURCE_LABELS[candidate.source]} cover art: ${candidate.title}`}
-                onClick={() => setSelectedKey(key)}
-                className={cn(
-                  "flex w-full flex-col gap-1.5 rounded-md border p-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  isSelected
-                    ? "border-primary ring-2 ring-primary/60"
-                    : "border-border hover:border-muted-foreground/30",
-                )}
-              >
-                <span className="relative block">
-                  <img
-                    src={candidate.thumbnail_url}
-                    alt=""
-                    loading="lazy"
-                    onError={() => hideCandidate(key)}
-                    className="aspect-square w-full rounded object-cover"
-                  />
-                  {isSelected && (
-                    <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                      <Check className="h-3 w-3" />
-                    </span>
-                  )}
-                </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {SOURCE_LABELS[candidate.source]}
-                </span>
-                <span className="block truncate text-xs font-medium">
-                  {candidate.title}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    );
+  const hideCandidate = (candidate: CoverArtCandidate): void => {
+    setFailed((previous) => new Set(previous).add(candidateKey(candidate)));
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-start gap-3 p-3">
-        <div className="h-32 w-32 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-          {hasCoverArt ? (
-            <img
-              src={`/api/library/cover-art?path=${encodeURIComponent(path)}&v=${version}`}
-              alt="Current cover art"
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-xs text-muted-foreground">
-              <ImageOff className="h-4 w-4" />
-              No cover art
-            </div>
-          )}
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
-          {hasCoverArt && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 gap-1.5 text-xs"
-              disabled={isRemoving}
-              onClick={remove}
-            >
-              {isRemoving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-              Remove cover art
-            </Button>
-          )}
-          <Text
-            variant="xs"
-            muted
-            value="Cover art changes apply right away, separately from Save changes."
-          />
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 no-scrollbar">
-        {renderCandidates()}
-      </div>
-      <div className="flex shrink-0 justify-end border-t border-border p-3">
-        <Button
-          type="button"
-          size="sm"
-          className="h-7 gap-1.5 text-xs"
-          disabled={!selected || isApplying}
-          onClick={apply}
-        >
-          {isApplying ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Check className="h-3.5 w-3.5" />
-          )}
-          Apply cover art
-        </Button>
-      </div>
-    </div>
+    <CoverArtCompare
+      currentUrl={
+        hasCoverArt
+          ? `/api/library/cover-art?path=${encodeURIComponent(path)}&v=${version}`
+          : null
+      }
+      candidates={candidates}
+      hasQuery={query !== null}
+      isLoading={isLoading}
+      isError={Boolean(isError)}
+      hasResults={Boolean(data?.length)}
+      isApplying={isApplying}
+      isRemoving={isRemoving}
+      onApply={apply}
+      onRemove={remove}
+      onHideCandidate={hideCandidate}
+    />
   );
 };

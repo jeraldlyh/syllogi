@@ -133,6 +133,8 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   const [hasCoverArt, setHasCoverArt] = useState(detail.has_cover_art);
   const [coverArtVersion, setCoverArtVersion] = useState(0);
   const flashTimer = useRef<NodeJS.Timeout | undefined>(undefined);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const { data: slskd, isLoading: isSlskdLoading } = useSlskdHealth();
 
   const isChanged = (key: keyof Draft): boolean => draft[key] !== baseline[key];
@@ -177,6 +179,35 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   useEffect(() => {
     onDirtyChange(isDirty);
   }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+
+    const root = rootRef.current;
+    const bar = barRef.current;
+    const active = document.activeElement;
+
+    if (
+      !root ||
+      !bar ||
+      !bar.offsetHeight ||
+      !(active instanceof HTMLElement) ||
+      !root.contains(active)
+    ) {
+      return;
+    }
+
+    const barRect = bar.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    if (activeRect.bottom <= barRect.top || activeRect.top >= barRect.bottom) {
+      return;
+    }
+
+    const scrollerTop = root.parentElement?.getBoundingClientRect().top ?? 0;
+    if (activeRect.height > barRect.top - scrollerTop) return;
+
+    active.scrollIntoView({ block: "nearest" });
+  }, [isDirty]);
 
   const flash = (fields: TagField[]): void => {
     if (flashTimer.current) clearTimeout(flashTimer.current);
@@ -342,7 +373,7 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
       type="button"
       variant="outline"
       size="sm"
-      className="gap-1.5"
+      className="gap-1.5 max-md:h-10"
       disabled={isUpgradeDisabled}
       onClick={upgrade}
     >
@@ -352,6 +383,39 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
         <ArrowUpCircle className="h-3.5 w-3.5" />
       )}
       Upgrade to FLAC
+    </Button>
+  );
+
+  const discardButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="gap-1.5 max-md:h-10"
+      disabled={!isDirty || isSaving}
+      onClick={discard}
+    >
+      <Undo2 className="h-3.5 w-3.5 max-[359px]:hidden" />
+      Discard
+    </Button>
+  );
+
+  const saveButton = (
+    <Button
+      type="button"
+      size="sm"
+      className="gap-1.5 max-md:h-10"
+      disabled={!isDirty || isSaving}
+      aria-label="Save changes"
+      onClick={save}
+    >
+      {isSaving ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : (
+        <Save className="h-3.5 w-3.5" />
+      )}
+      <span className="md:hidden">Save</span>
+      <span className="hidden md:inline">Save changes</span>
     </Button>
   );
 
@@ -367,7 +431,13 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
   };
 
   return (
-    <div className="flex flex-col">
+    <div
+      ref={rootRef}
+      className="flex flex-col max-md:[&_:focus-visible]:scroll-mb-20"
+    >
+      <span role="status" aria-live="polite" className="sr-only">
+        {isDirty ? "Unsaved changes" : ""}
+      </span>
       <div className="flex flex-col gap-3 border-b border-border px-4 pb-4 pt-2 md:flex-row md:items-start md:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <button
@@ -400,9 +470,19 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
                 {formatClock(detail.duration)} | {formatSize(detail.size)}
               </span>
             </div>
+            {detail.format !== "flac" && (
+              <div className="mt-2 md:hidden">
+                {upgradeButton}
+                <Text
+                  muted
+                  className="mt-1.5 min-h-4"
+                  value={upgradeDisabledReason ?? ""}
+                />
+              </div>
+            )}
           </div>
         </div>
-        <div className="flex items-center self-end gap-2">
+        <div className="hidden items-center self-end gap-2 md:flex">
           {isDirty && (
             <span className="text-xs text-amber-400">Unsaved changes</span>
           )}
@@ -424,31 +504,8 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
             ) : (
               upgradeButton
             ))}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="gap-1.5"
-            disabled={!isDirty || isSaving}
-            onClick={discard}
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-            Discard
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="gap-1.5"
-            disabled={!isDirty || isSaving}
-            onClick={save}
-          >
-            {isSaving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
-            )}
-            Save changes
-          </Button>
+          {discardButton}
+          {saveButton}
         </div>
       </div>
       <div className="flex flex-col gap-5 px-4 pb-8 pt-4 lg:grid lg:h-editor lg:grid-cols-2 lg:gap-6">
@@ -605,6 +662,20 @@ export const EditorBody = ({ detail, onSaved, onDirtyChange }: IProps) => {
           </TabsContent>
         </Tabs>
       </div>
+      {isDirty && (
+        <div
+          ref={barRef}
+          className="sticky bottom-0 z-10 flex items-center justify-between gap-2 border-t border-border bg-background px-4 py-2.5 md:hidden"
+        >
+          <span className="whitespace-nowrap text-xs text-amber-400">
+            Unsaved changes
+          </span>
+          <div className="flex items-center gap-2">
+            {discardButton}
+            {saveButton}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
