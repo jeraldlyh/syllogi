@@ -88,7 +88,7 @@ class TestGetRecentTracks:
 class TestGetTopTracks:
     @respx.mock
     async def test_returns_tracks(self):
-        respx.get(
+        route = respx.get(
             "https://api.listenbrainz.org/1/stats/user/test_user/recordings"
         ).mock(
             return_value=httpx.Response(
@@ -100,6 +100,7 @@ class TestGetTopTracks:
             username="test_user", period="7day", limit=10
         )
 
+        assert route.calls.last.request.url.params["range"] == "week"
         assert len(result) > 0
         assert all(track.track_name for track in result)
         assert all(track.artist_name for track in result)
