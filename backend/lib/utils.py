@@ -16,6 +16,40 @@ from lib.models.provider import ProviderAuthError
 
 DEBUG_DIRECTORY = "debug"
 LOSSLESS_EXTENSIONS = {".flac"}
+NON_AUDIO_EXTENSIONS = {
+    ".ass",
+    ".avif",
+    ".bmp",
+    ".cue",
+    ".gif",
+    ".heic",
+    ".html",
+    ".ico",
+    ".jpeg",
+    ".jpg",
+    ".json",
+    ".log",
+    ".lrc",
+    ".md5",
+    ".m3u",
+    ".m3u8",
+    ".nfo",
+    ".pdf",
+    ".pls",
+    ".png",
+    ".sfv",
+    ".srt",
+    ".ssa",
+    ".sub",
+    ".svg",
+    ".tif",
+    ".tiff",
+    ".txt",
+    ".url",
+    ".vtt",
+    ".webp",
+    ".xml",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -104,15 +138,44 @@ def get_download_path(artist_name: str, track_name: str, album_name: str = "") -
     return f"{Path(download_dir)}/{sanitized_artist_name}/{sanitized_track_name}"
 
 
+def _get_matching_track_paths(
+    artist_name: str, track_name: str, album_name: str = ""
+) -> list[str]:
+    download_path = get_download_path(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    )
+    directory = os.path.dirname(download_path)
+    target_stem = unicodedata.normalize("NFC", os.path.basename(download_path))
+
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return []
+
+    matches: list[str] = []
+
+    for entry in entries:
+        path = os.path.join(directory, entry)
+        if not os.path.isfile(path):
+            continue
+
+        if Path(entry).suffix.lower() in NON_AUDIO_EXTENSIONS:
+            continue
+
+        if unicodedata.normalize("NFC", Path(entry).stem) == target_stem:
+            matches.append(path)
+
+    return sorted(matches)
+
+
 def get_existing_track_path(
     artist_name: str, track_name: str, album_name: str = ""
 ) -> str | None:
     """Return the full path of an existing track file, or None if not found."""
 
-    download_path = get_download_path(
+    existing_paths = _get_matching_track_paths(
         artist_name=artist_name, track_name=track_name, album_name=album_name
     )
-    existing_paths = glob.glob(f"{glob.escape(download_path)}.*")
     return existing_paths[0] if existing_paths else None
 
 
@@ -131,33 +194,90 @@ def is_track_exists_in_path(
 def is_track_lossless(artist_name: str, track_name: str, album_name: str = "") -> bool:
     """Check if the existing track at the download path is in a lossless format (FLAC)."""
 
-    download_path = get_download_path(artist_name, track_name, album_name)
-    existing_paths = glob.glob(f"{glob.escape(download_path)}.*")
+    existing_paths = _get_matching_track_paths(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    )
 
     return any(Path(p).suffix.lower() in LOSSLESS_EXTENSIONS for p in existing_paths)
 
 
-def find_downloaded_file(filename: str) -> str | None:
-    """Find a file in DOWNLOAD_DIR by its basename.
+def normalize_file_path(path: str) -> str:
+    """Normalize a path for robust comparison across symlinks and Unicode forms."""
 
-    Returns the full local path if exactly one match is found, None otherwise.
-    """
+    return unicodedata.normalize("NFC", os.path.realpath(path))
+
+
+def find_downloaded_files(
+    filename: str,
+    size: int | None = None,
+    exclude: set[str] | None = None,
+) -> list[str]:
+    """Find files in DOWNLOAD_DIR matching a download's stem, extension and optional size."""
 
     download_dir = str(get_environment_variable("DOWNLOAD_DIR"))
     basename = os.path.basename(filename.replace("\\", "/"))
     stem = Path(basename).stem
+    extension = Path(basename).suffix.lower()
+    excluded = {normalize_file_path(path) for path in exclude or set()}
 
-    matches = glob.glob(
-        os.path.join(glob.escape(download_dir), "**", glob.escape(stem) + "*.*"),
+    candidates = glob.glob(
+        os.path.join(glob.escape(download_dir), "**", glob.escape(stem) + "*"),
         recursive=True,
     )
+    matches: list[str] = []
+
+    for candidate in candidates:
+        candidate_path = Path(candidate)
+        if not candidate_path.is_file():
+            continue
+
+        if candidate_path.suffix.lower() != extension:
+            continue
+
+        if candidate_path.stem != stem:
+            if not candidate_path.stem.startswith(stem):
+                continue
+
+            remainder = candidate_path.stem[len(stem) :]
+            if not remainder or remainder[0] not in " ([_-":
+                continue
+
+        if normalize_file_path(candidate) in excluded:
+            continue
+
+        if size is not None:
+            try:
+                if candidate_path.stat().st_size != size:
+                    continue
+            except OSError:
+                continue
+
+        matches.append(candidate)
+
+    return sorted(matches)
+
+
+def find_downloaded_file(
+    filename: str, size: int, exclude: set[str] | None = None
+) -> str | None:
+    """Find a downloaded file in DOWNLOAD_DIR by its basename, extension and size.
+
+    Returns the full local path if exactly one match is found, None otherwise.
+    """
+
+    matches = find_downloaded_files(filename=filename, size=size, exclude=exclude)
 
     if len(matches) == 1:
         return matches[0]
 
     if len(matches) > 1:
+        basename = os.path.basename(filename.replace("\\", "/"))
+        stem = Path(basename).stem
+        extension = Path(basename).suffix.lower()
+        download_dir = str(get_environment_variable("DOWNLOAD_DIR"))
         logger.warning(
-            f"Ambiguous: {len(matches)} files matching '{stem}.*' found in {download_dir}"
+            f"Ambiguous: {len(matches)} files matching '{stem}*{extension}' with size "
+            f"{size} found in {download_dir}"
         )
     return None
 
@@ -198,6 +318,16 @@ def truncate(text: str, max_length: int) -> str:
     if len(text) <= max_length:
         return text
     return text[:max_length]
+
+
+def as_list(value) -> list:
+    """Normalize a scalar, list/tuple or None into a list."""
+
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
 
 
 def format_exception(e: BaseException, max_length: int = 1024) -> str:

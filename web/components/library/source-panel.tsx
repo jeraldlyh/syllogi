@@ -1,48 +1,30 @@
 import { Text } from "@/components/common/text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
 import { Search } from "lucide-react";
 import { useState } from "react";
 
 interface IProps {
-  eyebrow: string;
-  origin: string;
-  originClassName: string;
   placeholder: string;
   initialQuery: string;
   onSearch: (query: string) => void;
+  flush?: boolean;
   children: React.ReactNode;
 }
 
 export const SourcePanel = ({
-  eyebrow,
-  origin,
-  originClassName,
   placeholder,
   initialQuery,
   onSearch,
+  flush = false,
   children,
 }: IProps) => {
   const [term, setTerm] = useState(initialQuery);
 
   return (
-    <section className="flex h-full min-h-0 flex-col rounded-md border border-border bg-card">
-      <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-        <h3 className="font-mono text-xs uppercase tracking-widest text-foreground">
-          {eyebrow}
-        </h3>
-        <span
-          className={cn(
-            "font-mono text-xs uppercase tracking-widest",
-            originClassName,
-          )}
-        >
-          {origin}
-        </span>
-      </header>
+    <div className="flex min-h-0 flex-1 flex-col">
       <form
-        className="flex gap-2 border-b border-border p-3"
+        className="flex shrink-0 gap-2 border-b border-border p-3"
         onSubmit={(event) => {
           event.preventDefault();
           onSearch(term.trim());
@@ -65,10 +47,16 @@ export const SourcePanel = ({
           Search
         </Button>
       </form>
-      <div className="max-h-72 min-h-0 flex-1 overflow-y-auto p-3 lg:max-h-none no-scrollbar">
+      <div
+        className={
+          flush
+            ? "flex min-h-0 flex-1 flex-col overflow-y-auto no-scrollbar"
+            : "min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar"
+        }
+      >
         {children}
       </div>
-    </section>
+    </div>
   );
 };
 

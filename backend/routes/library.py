@@ -1,7 +1,9 @@
 import logging
+import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
+from fastapi.responses import Response
 from mutagen import MutagenError
 from pydantic import BaseModel, Field
 
@@ -12,7 +14,21 @@ from db.library import (
     summarize_library,
     upsert_tracks,
 )
+from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.session import SessionDep
+from db.upgrade_session import (
+    create_upgrade_session,
+    get_active_upgrade_session,
+    get_upgrade_session_by_id,
+    get_upgrade_sessions,
+)
+from lib.cover_art import (
+    download_cover_art,
+    get_image_mime,
+    search_cover_art_candidates,
+)
+from lib.download import upgrade_track_task
+from lib.env import is_slskd_configured
 from lib.library import (
     delete_empty_folders,
     delete_library_tracks,
@@ -26,7 +42,15 @@ from lib.models.library import AudioTags
 from lib.providers import get_provider
 from lib.providers.lyrics.lrclib import LRCLIBLyricsProvider
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
-from lib.tagger import get_tag_frames, write_audio_tags
+from lib.slskd import is_slskd_reachable
+from lib.tagger import (
+    get_tag_frames,
+    read_cover_art,
+    remove_cover_art,
+    write_audio_tags,
+    write_cover_art,
+)
+from lib.utils import LOSSLESS_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +72,15 @@ class UpdateTagsRequest(BaseModel):
     genres: list[str] = Field(default_factory=list, max_length=32)
     lyrics: str = Field(default="", max_length=65536)
     musicbrainz_id: str = Field(default="", max_length=64)
+
+
+class UpgradeTrackRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class UpdateCoverArtRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    url: str = Field(min_length=1, max_length=4096)
 
 
 @router.get(
@@ -391,6 +424,7 @@ def _get_library_track(
     return {
         **track.to_dict(lyrics=lyrics),
         "frames": get_tag_frames(str(file_path)),
+        "has_cover_art": read_cover_art(str(file_path)) is not None,
     }
 
 
@@ -463,6 +497,416 @@ def _update_library_track(
         **track.to_dict(lyrics=lyrics),
         "frames": get_tag_frames(str(file_path)),
     }
+
+
+@router.get(
+    path="/cover-art/candidates",
+    summary="Search cover art candidates",
+    description=(
+        "Find cover art candidates from Cover Art Archive and Deezer. "
+        "Provide a recording MusicBrainz ID or an artist name."
+    ),
+    responses={
+        200: {
+            "description": "Cover art candidates retrieved successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": [
+                            {
+                                "source": "coverartarchive",
+                                "url": "https://coverartarchive.org/release/106f62d1-bbd3-40d4-a619-12f2e1126b5f/front-1200",
+                                "thumbnail_url": "https://coverartarchive.org/release/106f62d1-bbd3-40d4-a619-12f2e1126b5f/front-250",
+                                "title": "LILAC",
+                                "artist_name": "IU",
+                            },
+                            {
+                                "source": "deezer",
+                                "url": "https://cdn-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg",
+                                "thumbnail_url": "https://cdn-images.dzcdn.net/images/cover/abc/250x250-000000-80-0-0.jpg",
+                                "title": "LILAC",
+                                "artist_name": "IU",
+                            },
+                        ],
+                    }
+                }
+            },
+        },
+        400: {
+            "description": "Neither a MusicBrainz ID nor an artist name was provided"
+        },
+    },
+)
+async def _get_cover_art_candidates(
+    artist_name: Annotated[str, Query(description="Artist name", max_length=200)] = "",
+    album_name: Annotated[str, Query(description="Album name", max_length=200)] = "",
+    musicbrainz_id: Annotated[
+        str, Query(description="Recording MusicBrainz ID", max_length=64)
+    ] = "",
+) -> list[dict]:
+    artist_name = artist_name.strip()
+    album_name = album_name.strip()
+    musicbrainz_id = musicbrainz_id.strip()
+
+    if not musicbrainz_id and not artist_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide a musicbrainz_id or an artist name",
+        )
+
+    candidates = await search_cover_art_candidates(
+        artist_name=artist_name,
+        album_name=album_name,
+        musicbrainz_id=musicbrainz_id,
+    )
+
+    return [candidate.to_dict() for candidate in candidates]
+
+
+@router.get(
+    path="/cover-art",
+    summary="Get a library file's cover art",
+    description="Return the embedded front cover art image of a single audio file.",
+    responses={
+        200: {
+            "description": "Cover art image retrieved successfully",
+            "content": {
+                "image/jpeg": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+                "image/png": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+        404: {"description": "Track has no cover art"},
+    },
+)
+def _get_library_cover_art(
+    path: Annotated[str, Query(description="File path relative to the library root")],
+) -> Response:
+    file_path = resolve_library_path(path)
+    cover_art = read_cover_art(str(file_path))
+
+    if cover_art is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No cover art found for {path}",
+        )
+
+    data, _stored_mime = cover_art
+    mime = get_image_mime(data)
+
+    if mime is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No cover art found for {path}",
+        )
+
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.put(
+    path="/cover-art",
+    summary="Replace a library file's cover art",
+    description=(
+        "Download a JPEG or PNG cover art image from Cover Art Archive or Deezer, embed it as the "
+        "file's only front cover art, and trigger a music server rescan."
+    ),
+    responses={
+        200: {
+            "description": "Cover art written successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "path": "The Weeknd/After Hours/Blinding Lights.flac",
+                            "has_cover_art": True,
+                        },
+                    }
+                }
+            },
+        },
+        400: {"description": "Cover art URL is not allowed or is not a JPEG/PNG image"},
+        404: {"description": "Cover art not found upstream"},
+        413: {"description": "Cover art image exceeds the 10 MB limit"},
+        422: {"description": "Unable to write the cover art to the file"},
+        502: {"description": "Upstream cover art download failed"},
+        504: {"description": "Cover art download timed out"},
+    },
+)
+async def _update_library_cover_art(
+    item: UpdateCoverArtRequest,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    file_path = resolve_library_path(item.path)
+    data, mime = await download_cover_art(item.url)
+
+    try:
+        write_cover_art(str(file_path), data, mime)
+    except (MutagenError, OSError, ValueError) as e:
+        logger.error(f"Failed to write cover art to {item.path}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unable to write cover art to {item.path}",
+        )
+
+    background_tasks.add_task(get_provider().rescan_library)
+
+    return {"path": item.path, "has_cover_art": True}
+
+
+@router.delete(
+    path="/cover-art",
+    summary="Remove a library file's cover art",
+    description=(
+        "Remove every embedded picture from a single audio file and trigger a music "
+        "server rescan."
+    ),
+    responses={
+        200: {
+            "description": "Cover art removed successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "path": "The Weeknd/After Hours/Blinding Lights.flac",
+                            "has_cover_art": False,
+                        },
+                    }
+                }
+            },
+        },
+        422: {"description": "Unable to remove the cover art from the file"},
+    },
+)
+def _delete_library_cover_art(
+    path: Annotated[str, Query(description="File path relative to the library root")],
+    background_tasks: BackgroundTasks,
+) -> dict:
+    file_path = resolve_library_path(path)
+
+    try:
+        remove_cover_art(str(file_path))
+    except (MutagenError, OSError, ValueError) as e:
+        logger.error(f"Failed to remove cover art from {path}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unable to remove cover art from {path}",
+        )
+
+    background_tasks.add_task(get_provider().rescan_library)
+
+    return {"path": path, "has_cover_art": False}
+
+
+@router.post(
+    path="/upgrade",
+    summary="Upgrade a library file to lossless",
+    description=(
+        "Download a FLAC copy of the named library file via slskd in the background. "
+        "The original file is removed only after the lossless download succeeds. "
+        "Returns an upgrade session whose status can be polled. If an upgrade for the "
+        "same path is already pending or downloading, that existing session is returned "
+        "instead of starting another one. On a completed upgrade, error_message lists "
+        "playlists the track could not be restored to."
+    ),
+    responses={
+        200: {
+            "description": "Upgrade started successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "id": "2baf7b6b-87de-4289-bdd8-42f138f8c9e1",
+                            "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                            "artist_name": "The Weeknd",
+                            "track_name": "Blinding Lights",
+                            "album_name": "After Hours",
+                            "status": "pending",
+                            "started_at": "2026-09-01T13:46:02+08:00",
+                            "finished_at": None,
+                            "error_message": None,
+                            "restored_playlists": 0,
+                            "created_at": "2026-09-01T13:46:02+08:00",
+                            "updated_at": "2026-09-01T13:46:02+08:00",
+                        },
+                    }
+                }
+            },
+        },
+        503: {"description": "slskd is not reachable"},
+    },
+)
+async def _upgrade_library_track(
+    session: SessionDep,
+    item: UpgradeTrackRequest,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    file_path = resolve_library_path(item.path)
+    result = read_library_track(file_path)
+
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unable to read tags from {item.path}",
+        )
+
+    track, _lyrics = result
+
+    if track.format == "flac" or file_path.suffix.lower() in LOSSLESS_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Track is already lossless",
+        )
+
+    if not track.artist or not track.title:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Track needs artist and title tags to search for an upgrade",
+        )
+
+    if not is_slskd_configured():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="slskd is not configured",
+        )
+
+    if not await is_slskd_reachable():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="slskd is not reachable",
+        )
+
+    active_session = get_active_upgrade_session(session, track.path)
+
+    if active_session:
+        return active_session.to_dict()
+
+    upgrade_session = UpgradeSession(
+        path=track.path,
+        artist_name=track.artist,
+        track_name=track.title,
+        album_name=track.album,
+        status=UpgradeSessionStatus.pending,
+    )
+    create_upgrade_session(session, upgrade_session)
+    background_tasks.add_task(
+        upgrade_track_task,
+        provider=get_provider(),
+        upgrade_session_id=upgrade_session.id,
+        existing_path=str(file_path),
+        duration=track.duration,
+    )
+
+    response = upgrade_session.to_dict()
+    session.close()
+
+    return response
+
+
+@router.get(
+    path="/upgrades",
+    summary="List library upgrades",
+    description=(
+        "Retrieve recent lossless upgrade requests and their statuses. On a completed "
+        "upgrade, error_message lists playlists the track could not be restored to."
+    ),
+    responses={
+        200: {
+            "description": "Upgrade sessions retrieved successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": [
+                            {
+                                "id": "2baf7b6b-87de-4289-bdd8-42f138f8c9e1",
+                                "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                                "artist_name": "The Weeknd",
+                                "track_name": "Blinding Lights",
+                                "album_name": "After Hours",
+                                "status": "completed",
+                                "started_at": "2026-09-01T13:46:02+08:00",
+                                "finished_at": "2026-09-01T13:47:10+08:00",
+                                "error_message": None,
+                                "restored_playlists": 0,
+                                "created_at": "2026-09-01T13:46:02+08:00",
+                                "updated_at": "2026-09-01T13:47:10+08:00",
+                            }
+                        ],
+                    }
+                }
+            },
+        }
+    },
+)
+def _get_upgrade_sessions(
+    session: SessionDep,
+    limit: Annotated[
+        int, Query(description="Number of upgrade sessions to return", ge=1, le=100)
+    ] = 20,
+) -> list[dict]:
+    upgrades = get_upgrade_sessions(session, limit=limit)
+    return [upgrade.to_dict() for upgrade in upgrades]
+
+
+@router.get(
+    path="/upgrades/{upgrade_session_id}",
+    summary="Get a library upgrade",
+    description="Retrieve a single lossless upgrade request and its current status.",
+    responses={
+        200: {
+            "description": "Upgrade session retrieved successfully",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "success": True,
+                        "data": {
+                            "id": "2baf7b6b-87de-4289-bdd8-42f138f8c9e1",
+                            "path": "The Weeknd/After Hours/Blinding Lights.opus",
+                            "artist_name": "The Weeknd",
+                            "track_name": "Blinding Lights",
+                            "album_name": "After Hours",
+                            "status": "completed",
+                            "started_at": "2026-09-01T13:46:02+08:00",
+                            "finished_at": "2026-09-01T13:47:10+08:00",
+                            "error_message": None,
+                            "restored_playlists": 0,
+                            "created_at": "2026-09-01T13:46:02+08:00",
+                            "updated_at": "2026-09-01T13:47:10+08:00",
+                        },
+                    }
+                }
+            },
+        },
+        404: {"description": "Upgrade session not found"},
+    },
+)
+def _get_upgrade_session(
+    session: SessionDep,
+    upgrade_session_id: uuid.UUID,
+) -> dict:
+    upgrade_session = get_upgrade_session_by_id(session, upgrade_session_id)
+
+    if not upgrade_session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unable to find upgrade session with ID: {upgrade_session_id}",
+        )
+
+    return upgrade_session.to_dict()
 
 
 @router.get(

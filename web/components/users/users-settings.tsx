@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -84,8 +85,11 @@ export const UsersSettings = () => {
   const { data: settingsData } = useSettings();
   const { data: users } = useMusicServerUsers();
 
-  const { data: savedUsers, mutate: fetchConfigs } =
-    useMusicServerUserConfigs();
+  const {
+    data: savedUsers,
+    isLoading,
+    mutate: fetchConfigs,
+  } = useMusicServerUserConfigs();
   const { trigger: createUser, isMutating: isCreating } = useSWRMutation(
     "/users/provider",
     createMusicServerUserConfigMutation,
@@ -208,6 +212,10 @@ export const UsersSettings = () => {
   };
 
   const renderUsers = (): React.JSX.Element => {
+    if (isLoading) {
+      return <TableSkeleton />;
+    }
+
     if (!savedUsers || savedUsers.length === 0) {
       return (
         <Text

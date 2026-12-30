@@ -1,4 +1,5 @@
 import logging
+import unicodedata
 from collections.abc import Callable
 from difflib import SequenceMatcher
 
@@ -15,6 +16,22 @@ from lib.utils import get_clean_name
 logger = logging.getLogger(__name__)
 
 
+CREDIT_SEPARATORS = (
+    ",",
+    ";",
+    "/",
+    "•",
+    "&",
+    " and ",
+    " x ",
+    "feat.",
+    "ft.",
+    "featuring",
+    " with ",
+)
+FEAT_CREDIT_SEPARATORS = ("feat.", "ft.", "featuring", " with ")
+
+
 def normalize(text: str) -> str:
     """Normalize a name for comparison."""
 
@@ -24,6 +41,74 @@ def normalize(text: str) -> str:
     # ).sub("", text)
     text = get_clean_name(name=text)
     return text.casefold().strip()
+
+
+def _split_credit_parts(text: str, separators: tuple[str, ...]) -> list[str]:
+    value = text.casefold()
+
+    for separator in separators:
+        value = value.replace(separator, "\x00")
+
+    parts = [normalize(part) for part in value.split("\x00")]
+    return [part for part in parts if part]
+
+
+def split_artist_credits(text: str) -> list[str]:
+    """Split a joined artist credit into normalized artist names."""
+
+    return _split_credit_parts(text, CREDIT_SEPARATORS)
+
+
+def artist_matches_credit(
+    artist_name: str,
+    credit: str,
+    *,
+    first_part_separators: tuple[str, ...] = CREDIT_SEPARATORS,
+) -> bool:
+    """Check an artist name against one server credit or path component."""
+
+    normalized_artist = normalize(artist_name)
+    normalized_credit = normalize(credit)
+    if not normalized_artist or not normalized_credit:
+        return False
+
+    if normalized_artist == normalized_credit:
+        return True
+
+    if normalized_artist in split_artist_credits(credit):
+        return True
+
+    first_part = _split_credit_parts(artist_name, first_part_separators)
+    return bool(first_part and first_part[0] == normalized_credit)
+
+
+def _artist_credit_matches(artist_name: str, server_artists: list[str]) -> bool:
+    normalized_artist = normalize(artist_name)
+    if not normalized_artist:
+        return True
+
+    if any(artist_matches_credit(artist_name, artist) for artist in server_artists):
+        return True
+
+    joined_credit = normalize(" ".join(server_artists))
+    return bool(joined_credit and normalized_artist == joined_credit)
+
+
+def _path_components(path: str) -> tuple[str, ...]:
+    normalized = unicodedata.normalize("NFC", path).replace("\\", "/")
+    return tuple(component for component in normalized.split("/") if component)
+
+
+def _path_ends_with(track_path: str, relative_path: str) -> bool:
+    if not track_path or not relative_path:
+        return False
+
+    track_components = _path_components(track_path)
+    relative_components = _path_components(relative_path)
+    if not relative_components or len(track_components) < len(relative_components):
+        return False
+
+    return track_components[-len(relative_components) :] == relative_components
 
 
 def _similarity_score(a: str, b: str) -> float:
@@ -84,6 +169,35 @@ def _score_track(
 MIN_MATCH_SCORE = 0.5
 
 
+def _is_strict_match(
+    track: ProviderTrack,
+    artist_name: str,
+    track_name: str,
+    album_name: str,
+    duration: int,
+) -> bool:
+    if normalize(track.track_name) != normalize(track_name):
+        return False
+
+    if not _artist_credit_matches(artist_name, track.artists):
+        return False
+
+    if (
+        album_name
+        and track.album_name
+        and normalize(track.album_name) != normalize(album_name)
+    ):
+        return False
+
+    if duration and track.duration_ticks:
+        track_duration = track.duration_ticks / 10_000_000
+        difference = abs(track_duration - duration)
+        if difference / max(duration, track_duration) > 0.15:
+            return False
+
+    return True
+
+
 async def find_track(
     provider: MusicPlaylistProvider,
     artist_name: str,
@@ -91,6 +205,8 @@ async def find_track(
     album_name: str,
     year: str,
     duration: int,
+    strict: bool = False,
+    path: str = "",
 ) -> ProviderTrack:
     """Find the best matching track in the music provider based on the provided metadata."""
 
@@ -100,6 +216,7 @@ async def find_track(
         album=album_name,
         year=year,
     )
+    matched_ids: set[str] = set()
     best_match, best_score = None, 0.0
 
     for provider_track in provider_tracks:
@@ -111,6 +228,23 @@ async def find_track(
             )
             continue
 
+        if strict and not _is_strict_match(
+            track=provider_track,
+            artist_name=artist_name,
+            track_name=track_name,
+            album_name=album_name,
+            duration=duration,
+        ):
+            continue
+
+        if (
+            strict
+            and path
+            and provider_track.path
+            and not _path_ends_with(provider_track.path, path)
+        ):
+            continue
+
         score = _score_track(
             track=provider_track,
             artist_name=artist_name,
@@ -119,11 +253,21 @@ async def find_track(
             year=year,
             duration=duration,
         )
+        if strict:
+            matched_ids.add(provider_track.id)
+
         if score > best_score:
             best_score = score
             best_match = provider_track
 
-    if best_match and best_score >= MIN_MATCH_SCORE:
+    if strict and len(matched_ids) > 1:
+        logger.warning(
+            f"Ambiguous strict match for '{artist_name}' - '{track_name}': "
+            f"{len(matched_ids)} distinct track IDs matched"
+        )
+        best_match = None
+
+    if best_match and (strict or best_score >= MIN_MATCH_SCORE):
         return best_match
     return ProviderTrack(
         id="",

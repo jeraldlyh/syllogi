@@ -1,7 +1,7 @@
 import { fetcher } from "@/lib/api";
 import { ApiResponse } from "@/lib/types";
-import { useEffect, useState } from "react";
-import useSWR from "swr";
+import { useEffect, useRef, useState } from "react";
+import useSWR, { mutate as globalMutate } from "swr";
 
 export const TAG_FIELDS = [
   "title",
@@ -56,6 +56,7 @@ export interface LibraryTrack {
 export interface LibraryTrackDetail extends Omit<LibraryTrack, "tags"> {
   tags: AudioTags;
   frames: Record<TagField, string>;
+  has_cover_art: boolean;
 }
 
 export interface LibrarySummary {
@@ -120,6 +121,20 @@ export interface RecordingMatch {
   genres: string[];
   score: number;
   url: string;
+}
+
+export interface CoverArtCandidate {
+  source: "coverartarchive" | "deezer";
+  url: string;
+  thumbnail_url: string;
+  title: string;
+  artist_name: string;
+}
+
+export interface CoverArtQuery {
+  artist_name?: string;
+  album_name?: string;
+  musicbrainz_id?: string;
 }
 
 export interface LibraryFilters {
@@ -234,12 +249,41 @@ export const deleteLibraryTracks = async (
   return response.data as DeletedTracks;
 };
 
+export const libraryTrackKey = (path: string): string =>
+  `/library/track?path=${encodeURIComponent(path)}`;
+
 export const useLibraryTrack = (path: string | null) => {
+  const key = path ? libraryTrackKey(path) : null;
   const { data, error, isLoading, mutate } = useSWR<
     ApiResponse<LibraryTrackDetail>
-  >(path ? `/library/track?path=${encodeURIComponent(path)}` : null, fetcher, {
+  >(key, fetcher, {
     revalidateOnFocus: false,
   });
+  const previousKey = useRef<string | null>(null);
+  const pendingClear = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (pendingClear.current) {
+      clearTimeout(pendingClear.current);
+      pendingClear.current = null;
+    }
+
+    if (previousKey.current && previousKey.current !== key) {
+      // revalidate: true drops SWR's deduped FETCH marker; no subscriber remains.
+      globalMutate(previousKey.current, undefined, { revalidate: true });
+    }
+
+    previousKey.current = key;
+
+    if (!key) return;
+
+    return () => {
+      pendingClear.current = setTimeout(() => {
+        pendingClear.current = null;
+        globalMutate(key, undefined, { revalidate: true });
+      }, 0);
+    };
+  }, [key]);
 
   return {
     data: data?.data,
@@ -266,6 +310,32 @@ export const useRecordingMatches = (query: string | null) => {
 export const useLyricsCandidates = (query: string | null) => {
   const { data, error, isLoading } = useSWR<ApiResponse<LyricsCandidate[]>>(
     query ? `/library/lyrics?q=${encodeURIComponent(query)}` : null,
+    fetcher,
+    { revalidateOnFocus: false, keepPreviousData: true },
+  );
+
+  return {
+    data: data?.data,
+    isLoading: Boolean(query) && isLoading,
+    isError: error,
+  };
+};
+
+export const useCoverArtCandidates = (params: CoverArtQuery | null) => {
+  const search = new URLSearchParams();
+
+  if (params?.artist_name) search.set("artist_name", params.artist_name);
+  if (params?.album_name) search.set("album_name", params.album_name);
+  if (params?.musicbrainz_id) {
+    search.set("musicbrainz_id", params.musicbrainz_id);
+  }
+
+  const query =
+    params && (params.musicbrainz_id || params.artist_name)
+      ? `/library/cover-art/candidates?${search.toString()}`
+      : null;
+  const { data, error, isLoading } = useSWR<ApiResponse<CoverArtCandidate[]>>(
+    query,
     fetcher,
     { revalidateOnFocus: false, keepPreviousData: true },
   );

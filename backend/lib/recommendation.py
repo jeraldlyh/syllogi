@@ -3,6 +3,7 @@ import uuid
 from itertools import zip_longest
 from typing import Any
 
+import httpx
 from fastapi import HTTPException, status
 
 from db.models.recommendation import (
@@ -128,11 +129,20 @@ async def get_recommendations(
         if len(found) >= num_recommended_tracks:
             break
 
-        similar_tracks = await recommendation_provider.get_similar_tracks(
-            artist_name=track.artist_name,
-            track_name=track.track_name,
-            musicbrainz_id=track.musicbrainz_id,
-        )
+        try:
+            similar_tracks = await recommendation_provider.get_similar_tracks(
+                artist_name=track.artist_name,
+                track_name=track.track_name,
+                musicbrainz_id=track.musicbrainz_id,
+            )
+        except httpx.HTTPError as e:
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+                raise
+
+            logger.warning(
+                f"Skipping similar tracks for {track.artist_name} - {track.track_name}: {e}"
+            )
+            similar_tracks = []
 
         has_missing = False
         for similar_track in similar_tracks:
@@ -219,6 +229,7 @@ async def generate_recommendations_task(
                     f"Unable to find recommendation session: {recommendation_session_id}",
                 )
 
+            recommendation_session.playlist_name = recommendation.playlist_name
             started_at = recommendation_session.started_at
             music_server_user = get_music_server_user_by_username(
                 session=session,
@@ -399,7 +410,7 @@ async def generate_recommendations_task(
             decrypted_password = decrypt(music_server_user.password)
 
             playlist_id, provider_user_id = await provider.get_or_create_playlist(
-                playlist_name=recommendation.playlist_name,
+                playlist_name=recommendation_session.playlist_name,
                 is_public=recommendation.is_public,
                 username=music_server_user.username,
                 password=decrypted_password,
@@ -469,6 +480,7 @@ async def generate_recommendations(
             strategy=internal_recommendation.strategy,
             requested_count=internal_recommendation.requested_count,
             generated_count=0,
+            playlist_name=internal_recommendation.playlist_name,
             blend_users=internal_recommendation.blend_users,
             started_at=started_at,
             finished_at=started_at,

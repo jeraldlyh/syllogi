@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,14 +27,16 @@ import {
   rescanLibrary,
   useLibraryTracks,
 } from "@/hooks/useLibrary";
+import { useUpgradeSessions } from "@/hooks/useUpgradeSessions";
 import { cn } from "@/lib/utils";
 import { FileAudio, Loader2, RefreshCw, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LibraryDuplicates } from "./library-duplicates";
 import { LibraryEditor } from "./library-editor";
 import { LibraryEmptyFolders } from "./library-empty-folders";
 import { LibraryPagination } from "./library-pagination";
 import { LibraryRow } from "./library-row";
+import { LibraryUpgrades } from "./library-upgrades";
 
 const ALL = "all";
 
@@ -50,8 +53,6 @@ const MISSING_OPTIONS = [
   { label: "Not linked to MusicBrainz", value: "musicbrainz_id" },
   { label: "Any tag missing", value: "any" },
 ];
-
-const PLACEHOLDER_ROWS = [0, 1, 2, 3, 4, 5];
 
 const StatDivider = () => (
   <span aria-hidden className="hidden h-3 w-px shrink-0 bg-border md:block" />
@@ -142,7 +143,22 @@ export const Library = () => {
     sort,
     order,
   );
+  const { data: upgrades } = useUpgradeSessions();
+  const seenUpgrades = useRef<Set<string> | null>(null);
   const FilterActivityIcon = isLoading ? Loader2 : Search;
+
+  useEffect(() => {
+    if (!upgrades) return;
+
+    const seen = seenUpgrades.current;
+    const completed = upgrades
+      .filter((upgrade) => upgrade.status === "completed")
+      .map((upgrade) => upgrade.id);
+
+    seenUpgrades.current = new Set([...(seen ?? []), ...completed]);
+
+    if (seen && completed.some((id) => !seen.has(id))) refresh();
+  }, [upgrades, refresh]);
 
   useEffect(() => {
     if (!data) return;
@@ -177,13 +193,7 @@ export const Library = () => {
 
   const renderContent = (): React.JSX.Element => {
     if (isLoading && !data) {
-      return (
-        <div className="flex flex-col gap-2 py-2">
-          {PLACEHOLDER_ROWS.map((row) => (
-            <Skeleton key={row} className="h-12 w-full" />
-          ))}
-        </div>
-      );
+      return <TableSkeleton rows={6} />;
     }
 
     if (isError) {
@@ -296,6 +306,7 @@ export const Library = () => {
 
   return (
     <>
+      <LibraryUpgrades />
       <Card>
         <CardHeader className="gap-4 pb-4">
           <CardTitle className="sr-only">Library</CardTitle>

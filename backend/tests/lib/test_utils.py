@@ -1,10 +1,16 @@
+import unicodedata
+
 import pytest
 
 from lib.models.provider import ProviderAuthError
 from lib.utils import (
+    as_list,
     convert_seconds_to_readable_time,
+    find_downloaded_file,
     format_exception,
     get_clean_name,
+    get_existing_track_path,
+    is_track_lossless,
     normalize,
     parse_cron_expression,
     sanitize_filename,
@@ -129,6 +135,113 @@ class TestTruncate:
 
     def test_zero_max_length(self):
         assert truncate("hello", 0) == ""
+
+
+class TestAsList:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (None, []),
+            ("a", ["a"]),
+            (["a", "b"], ["a", "b"]),
+            (("a", "b"), ["a", "b"]),
+        ],
+    )
+    def test_as_list(self, value, expected):
+        assert as_list(value) == expected
+
+
+class TestExistingTrackLookup:
+    def test_does_not_match_longer_stem(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        other = directory / "Mr. Brightside.flac"
+        other.write_bytes(b"flac")
+
+        assert get_existing_track_path("Artist", "Mr", "Album") is None
+        assert is_track_lossless("Artist", "Mr", "Album") is False
+
+    def test_matches_exact_stem(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        target = directory / "Mr.flac"
+        target.write_bytes(b"flac")
+
+        assert get_existing_track_path("Artist", "Mr", "Album") == str(target)
+        assert is_track_lossless("Artist", "Mr", "Album") is True
+
+    def test_matches_unicode_across_nfc_and_nfd(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        disk_name = unicodedata.normalize("NFC", "café") + ".flac"
+        target = directory / disk_name
+        target.write_bytes(b"flac")
+
+        assert get_existing_track_path("Artist", "café", "Album") == str(target)
+
+    def test_ignores_non_audio_sidecar_files(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Track.lrc").write_text("[00:00.00] lyrics")
+        (directory / "Track.jpg").write_bytes(b"image")
+        (directory / "Track.txt").write_text("notes")
+        mp3 = directory / "Track.mp3"
+        mp3.write_bytes(b"mp3")
+
+        assert get_existing_track_path("Artist", "Track", "Album") == str(mp3)
+
+    @pytest.mark.parametrize("extension", [".m4a", ".ogg", ".wav"])
+    def test_keeps_other_audio_formats(self, tmp_path, monkeypatch, extension):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        target = directory / f"Track{extension}"
+        target.write_bytes(b"audio")
+
+        assert get_existing_track_path("Artist", "Track", "Album") == str(target)
+
+
+class TestFindDownloadedFile:
+    def test_accepts_duplicate_suffixed_stem_with_matching_extension_and_size(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+        target = incoming / "Song (1).flac"
+        target.write_bytes(b"flac")
+
+        result = find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4)
+
+        assert result == str(target)
+
+    def test_rejects_different_extension(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Song.mp3").write_bytes(b"mp3!")
+
+        assert find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4) is None
+
+    def test_rejects_different_size(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Other" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Song.flac").write_bytes(b"other-size")
+
+        assert find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4) is None
+
+    def test_rejects_stem_that_only_starts_with_target(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path))
+        directory = tmp_path / "Artist" / "Album"
+        directory.mkdir(parents=True)
+        (directory / "Songwriter.flac").write_bytes(b"flac")
+
+        assert find_downloaded_file("Music\\Artist\\Album\\Song.flac", size=4) is None
 
 
 class TestFormatException:

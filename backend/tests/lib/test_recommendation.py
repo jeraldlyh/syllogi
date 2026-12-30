@@ -1,11 +1,20 @@
-from unittest.mock import AsyncMock, MagicMock, call
+from contextlib import contextmanager
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import httpx
 import pytest
 
-from db.models.recommendation import RecommendationStrategy
+from db.models.music_server_user import MusicServerProvider, MusicServerUser
+from db.models.recommendation import (
+    Recommendation,
+    RecommendationProvider,
+    RecommendationSession,
+    RecommendationStatus,
+    RecommendationStrategy,
+)
 from lib.models.common import RecommendationTrack
 from lib.models.provider import ProviderTrack
-from lib.recommendation import get_recommendations
+from lib.recommendation import generate_recommendations_task, get_recommendations
 
 
 def _make_recommendation_track(
@@ -70,6 +79,14 @@ def _make_matching_provider_track(track: RecommendationTrack) -> ProviderTrack:
         artists=[track.artist_name],
         duration_ticks=track.duration * 10_000_000,
         year=track.year,
+    )
+
+
+def _make_http_status_error(status_code: int) -> httpx.HTTPStatusError:
+    return httpx.HTTPStatusError(
+        "boom",
+        request=httpx.Request("GET", "http://x"),
+        response=httpx.Response(status_code),
     )
 
 
@@ -612,3 +629,301 @@ class TestFamiliarTracks:
 
         assert found == [similar_track]
         assert missing == []
+
+
+class TestRecommendationProviderHTTPErrors:
+    async def test_similar_tracks_http_error_skips_seed_track(self):
+        failing_seed = _make_recommendation_track(track_name="Failing Seed")
+        working_seed = _make_recommendation_track(track_name="Working Seed")
+        similar_track = _make_recommendation_track(track_name="Similar Track")
+
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_top_tracks.return_value = [
+            failing_seed,
+            working_seed,
+        ]
+        recommendation_provider.get_similar_tracks.side_effect = [
+            _make_http_status_error(500),
+            [similar_track],
+        ]
+        music_provider = _make_music_provider_with_tracks([similar_track])
+
+        found, missing, _ = await get_recommendations(
+            recommendation_provider=recommendation_provider,
+            music_provider=music_provider,
+            strategy=RecommendationStrategy.top_tracks,
+            num_recommendations=1,
+            username="user",
+            blend_users=None,
+        )
+
+        assert found == [similar_track]
+        assert missing == []
+
+    async def test_similar_tracks_4xx_raises(self):
+        seed = _make_recommendation_track(track_name="Seed")
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_top_tracks.return_value = [seed]
+        recommendation_provider.get_similar_tracks.side_effect = (
+            _make_http_status_error(401)
+        )
+        music_provider = _make_music_provider()
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await get_recommendations(
+                recommendation_provider=recommendation_provider,
+                music_provider=music_provider,
+                strategy=RecommendationStrategy.top_tracks,
+                num_recommendations=1,
+                username="user",
+                blend_users=None,
+            )
+
+    @pytest.mark.parametrize(
+        ("strategy", "blend_users", "failing_method"),
+        [
+            (RecommendationStrategy.top_tracks, None, "get_top_tracks"),
+            (RecommendationStrategy.recent_tracks, None, "get_recent_tracks"),
+            (RecommendationStrategy.mixed, None, "get_top_tracks"),
+            (
+                RecommendationStrategy.blend,
+                [("alice", "alice-prov"), ("bob", "bob-prov")],
+                "get_recent_tracks",
+            ),
+        ],
+    )
+    async def test_seed_5xx_errors_raise(self, strategy, blend_users, failing_method):
+        recommendation_provider = _make_recommendation_provider()
+        setattr(
+            recommendation_provider,
+            failing_method,
+            AsyncMock(side_effect=_make_http_status_error(503)),
+        )
+        music_provider = _make_music_provider()
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await get_recommendations(
+                recommendation_provider=recommendation_provider,
+                music_provider=music_provider,
+                strategy=strategy,
+                num_recommendations=4,
+                username="user",
+                blend_users=blend_users,
+            )
+
+    async def test_empty_successful_history_stays_valid(self):
+        recommendation_provider = _make_recommendation_provider()
+        music_provider = _make_music_provider()
+
+        found, missing, provider_tracks = await get_recommendations(
+            recommendation_provider=recommendation_provider,
+            music_provider=music_provider,
+            strategy=RecommendationStrategy.recent_tracks,
+            num_recommendations=10,
+            username="user",
+            blend_users=None,
+        )
+
+        assert found == []
+        assert missing == []
+        assert provider_tracks == []
+
+    async def test_recent_tracks_401_raises(self):
+        recommendation_provider = _make_recommendation_provider()
+        recommendation_provider.get_recent_tracks.side_effect = _make_http_status_error(
+            401
+        )
+        music_provider = _make_music_provider()
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await get_recommendations(
+                recommendation_provider=recommendation_provider,
+                music_provider=music_provider,
+                strategy=RecommendationStrategy.top_tracks,
+                num_recommendations=10,
+                username="user",
+                blend_users=None,
+            )
+
+
+class TestGenerateRecommendationsTask:
+    @pytest.mark.parametrize(
+        "rename", [False, True], ids=["record-pending-name", "rename-during-generation"]
+    )
+    async def test_uses_recorded_recommendation_playlist_name(self, rename):
+        recommendation = Recommendation(
+            username="alice",
+            provider=RecommendationProvider.lastfm,
+            strategy=RecommendationStrategy.top_tracks,
+            playlist_name="Fresh Playlist",
+        )
+        recommendation_session = RecommendationSession(
+            username="alice",
+            provider=RecommendationProvider.lastfm,
+            strategy=RecommendationStrategy.top_tracks,
+            requested_count=5,
+            playlist_name="Old Playlist",
+            status=RecommendationStatus.pending,
+        )
+        music_server_user = MusicServerUser(
+            username="alice",
+            provider=MusicServerProvider.jellyfin,
+            lastfm_username="alice_lfm",
+            password="secret",
+        )
+        updates: list[tuple[RecommendationStatus, str]] = []
+        provider = MagicMock()
+        provider.get_or_create_playlist = AsyncMock(return_value=("playlist", "user"))
+        provider.get_playlist_songs = AsyncMock(return_value=[])
+        provider.add_songs_to_playlist = AsyncMock()
+
+        @contextmanager
+        def isolated_session():
+            yield MagicMock()
+
+        def capture_update(*, session, recommendation_session):
+            updates.append(
+                (recommendation_session.status, recommendation_session.playlist_name)
+            )
+
+            return recommendation_session
+
+        async def get_tracks(**_kwargs):
+            if not rename:
+                return [], [], []
+
+            recommendation.playlist_name = "Renamed Playlist"
+            track = _make_recommendation_track()
+
+            return [track], [], [_make_matching_provider_track(track)]
+
+        with (
+            patch("lib.recommendation.get_isolated_session", isolated_session),
+            patch(
+                "lib.recommendation.get_recommendation_by_id",
+                return_value=recommendation,
+            ),
+            patch(
+                "lib.recommendation.get_recommendation_session_by_id",
+                return_value=recommendation_session,
+            ),
+            patch(
+                "lib.recommendation.get_music_server_user_by_username",
+                return_value=music_server_user,
+            ),
+            patch(
+                "lib.recommendation.get_provider_enum",
+                return_value=MusicServerProvider.jellyfin,
+            ),
+            patch(
+                "lib.recommendation.get_recommendation_provider",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "lib.recommendation.get_recommendations",
+                side_effect=get_tracks,
+            ),
+            patch("lib.recommendation.decrypt", return_value="password"),
+            patch(
+                "lib.recommendation.update_recommendation_session",
+                side_effect=capture_update,
+            ),
+        ):
+            await generate_recommendations_task(
+                provider=provider,
+                recommendation_session_id=recommendation_session.id,
+                recommendation_id=recommendation.id,
+                blend_users=None,
+            )
+
+        assert updates[0] == (RecommendationStatus.pending, "Fresh Playlist")
+        assert all(name == "Fresh Playlist" for _status, name in updates)
+        assert recommendation_session.status == RecommendationStatus.completed
+        if rename:
+            provider.get_or_create_playlist.assert_awaited_once_with(
+                playlist_name="Fresh Playlist",
+                is_public=False,
+                username="alice",
+                password="password",
+            )
+        else:
+            provider.get_or_create_playlist.assert_not_awaited()
+
+    async def test_marks_session_failed_and_skips_provider_playlist_on_seed_error(
+        self,
+    ):
+        recommendation = Recommendation(
+            username="alice",
+            provider=RecommendationProvider.lastfm,
+            strategy=RecommendationStrategy.top_tracks,
+            playlist_name="Fresh Playlist",
+        )
+        recommendation_session = RecommendationSession(
+            username="alice",
+            provider=RecommendationProvider.lastfm,
+            strategy=RecommendationStrategy.top_tracks,
+            requested_count=5,
+            playlist_name="Old Playlist",
+            status=RecommendationStatus.pending,
+        )
+        music_server_user = MusicServerUser(
+            username="alice",
+            provider=MusicServerProvider.jellyfin,
+            lastfm_username="alice_lfm",
+            password="secret",
+        )
+        recommendation_provider = MagicMock()
+        recommendation_provider.get_recent_tracks = AsyncMock(
+            side_effect=_make_http_status_error(503)
+        )
+        recommendation_provider.get_top_tracks = AsyncMock(return_value=[])
+        recommendation_provider.get_similar_tracks = AsyncMock(return_value=[])
+        provider = MagicMock()
+        provider.get_or_create_playlist = AsyncMock()
+        provider.get_playlist_songs = AsyncMock()
+        provider.delete_songs_from_playlist = AsyncMock()
+        provider.add_songs_to_playlist = AsyncMock()
+
+        @contextmanager
+        def isolated_session():
+            yield MagicMock()
+
+        with (
+            patch("lib.recommendation.get_isolated_session", isolated_session),
+            patch(
+                "lib.recommendation.get_recommendation_by_id",
+                return_value=recommendation,
+            ),
+            patch(
+                "lib.recommendation.get_recommendation_session_by_id",
+                return_value=recommendation_session,
+            ),
+            patch(
+                "lib.recommendation.get_music_server_user_by_username",
+                return_value=music_server_user,
+            ),
+            patch(
+                "lib.recommendation.get_provider_enum",
+                return_value=MusicServerProvider.jellyfin,
+            ),
+            patch(
+                "lib.recommendation.get_recommendation_provider",
+                return_value=recommendation_provider,
+            ),
+            patch("lib.recommendation.update_recommendation_session"),
+        ):
+            await generate_recommendations_task(
+                provider=provider,
+                recommendation_session_id=recommendation_session.id,
+                recommendation_id=recommendation.id,
+                blend_users=None,
+            )
+
+        assert recommendation_session.status == RecommendationStatus.failed
+        assert recommendation_session.finished_at is not None
+        assert recommendation_session.error_message is not None
+        assert "boom" in recommendation_session.error_message
+        provider.get_or_create_playlist.assert_not_awaited()
+        provider.get_playlist_songs.assert_not_awaited()
+        provider.delete_songs_from_playlist.assert_not_awaited()
+        provider.add_songs_to_playlist.assert_not_awaited()

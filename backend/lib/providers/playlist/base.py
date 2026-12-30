@@ -1,10 +1,19 @@
 from abc import ABC, abstractmethod
 
-from lib.models.provider import ProviderPlaylist, ProviderTrack, ProviderUser
+from lib.models.provider import (
+    ProviderError,
+    ProviderPlaylist,
+    ProviderPlaylistEntry,
+    ProviderTrack,
+    ProviderUser,
+)
 
 
 class MusicPlaylistProvider(ABC):
     """Abstract base class for music server providers."""
+
+    supports_safe_entry_removal: bool = False
+    track_ids_change_on_path_change: bool = False
 
     @abstractmethod
     async def get_users(self) -> list[ProviderUser]:
@@ -25,6 +34,11 @@ class MusicPlaylistProvider(ABC):
         password: str,
     ) -> list[ProviderPlaylist]:
         """Return all playlists visible to the given user."""
+        ...
+
+    @abstractmethod
+    async def get_all_playlists(self) -> list[ProviderPlaylist]:
+        """Return all editable playlists across all users, with their owner IDs."""
         ...
 
     @abstractmethod
@@ -102,6 +116,40 @@ class MusicPlaylistProvider(ABC):
         password: str,
     ) -> None:
         """Remove tracks from a playlist by their entry IDs."""
+        ...
+
+    @abstractmethod
+    async def get_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+    ) -> list[ProviderPlaylistEntry]:
+        """Return ordered playlist entries, including missing entries when exposed."""
+        ...
+
+    async def remove_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+        entry_ids: list[str],
+    ) -> None:
+        """Remove playlist entries by their entry IDs."""
+        raise ProviderError(
+            f"{type(self).__name__} does not support safe playlist entry removal"
+        )
+
+    @abstractmethod
+    async def insert_playlist_entry(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+        track_id: str,
+        index: int,
+    ) -> None:
+        """Insert a track at the given 0-based index in a playlist."""
         ...
 
     @abstractmethod

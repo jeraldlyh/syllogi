@@ -1,4 +1,5 @@
 import { StatusBadge } from "@/components/common/status-badge";
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,7 +44,7 @@ import { TrackList } from "./recommendation-track-list";
 
 type SortColumn =
   | "time"
-  | "user"
+  | "playlist"
   | "strategy"
   | "requested"
   | "matched"
@@ -51,6 +52,9 @@ type SortColumn =
   | "duration"
   | "status"
   | null;
+
+const getPlaylistName = (session: RecommendationSession): string =>
+  session.playlist_name || session.username;
 
 export const RecommendationTable = () => {
   const [search, setSearch] = useState("");
@@ -72,7 +76,7 @@ export const RecommendationTable = () => {
 
     return data.filter((session) => {
       const matchesSearch =
-        session.username.toLowerCase().includes(search.toLowerCase()) ||
+        getPlaylistName(session).toLowerCase().includes(search.toLowerCase()) ||
         session.strategy.toLowerCase().includes(search.toLowerCase());
 
       const matchesStatus =
@@ -114,8 +118,10 @@ export const RecommendationTable = () => {
             (new Date(a.finished_at).getTime() -
               new Date(b.finished_at).getTime())
           );
-        case "user":
-          return multiplier * a.username.localeCompare(b.username);
+        case "playlist":
+          return (
+            multiplier * getPlaylistName(a).localeCompare(getPlaylistName(b))
+          );
         case "strategy":
           return multiplier * a.strategy.localeCompare(b.strategy);
         case "requested":
@@ -144,7 +150,7 @@ export const RecommendationTable = () => {
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Search by username or strategy..."
+            placeholder="Search by playlist or strategy..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-9"
@@ -258,11 +264,7 @@ export const RecommendationTable = () => {
 
   const renderTable = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text muted className="italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isError) {
@@ -316,11 +318,11 @@ export const RecommendationTable = () => {
               <TableHead className="cursor-pointer select-none">
                 <button
                   className="flex items-center"
-                  onClick={() => handleSort("user")}
+                  onClick={() => handleSort("playlist")}
                 >
-                  User
+                  Playlist
                   <SortIcon
-                    column="user"
+                    column="playlist"
                     sortColumn={sortColumn}
                     sortDirection={sortDirection}
                   />
@@ -329,7 +331,7 @@ export const RecommendationTable = () => {
               <TableHead className="hidden sm:table-cell cursor-pointer select-none">
                 <button
                   className="flex items-center"
-                  onClick={() => handleSort("user")}
+                  onClick={() => handleSort("strategy")}
                 >
                   Strategy
                   <SortIcon
@@ -417,7 +419,7 @@ export const RecommendationTable = () => {
                   <Text muted value={formatDateTime(session.finished_at)} />
                 </TableCell>
                 <TableCell>
-                  <Text value={session.username} />
+                  <Text value={getPlaylistName(session)} />
                 </TableCell>
                 <TableCell className="hidden sm:table-cell">
                   <RecommendationStrategyBadge strategy={session.strategy} />

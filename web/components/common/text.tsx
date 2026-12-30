@@ -17,6 +17,7 @@ interface IProps {
   noWrap?: boolean;
   muted?: boolean;
   disableViewport?: boolean;
+  title?: string;
 }
 export const Text = ({
   className,
@@ -26,9 +27,11 @@ export const Text = ({
   noWrap,
   muted,
   disableViewport,
+  title,
 }: IProps) => {
   return (
     <p
+      title={title}
       className={cn(
         TEXT_VARIANTS[variant],
         {

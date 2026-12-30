@@ -70,6 +70,7 @@ class RecommendationSession(TimestampMixin, SerializerMixin, SQLModel, table=Tru
     strategy: RecommendationStrategy = Field(nullable=False)
     requested_count: int = Field(default=50, nullable=False)
     generated_count: int = Field(default=0, nullable=False)
+    playlist_name: str = Field(default="", max_length=256, nullable=False)
     blend_users: list[str] | None = Field(default=None, sa_type=sa.JSON, nullable=True)
 
     started_at: datetime = Field(
@@ -99,6 +100,7 @@ class RecommendationSession(TimestampMixin, SerializerMixin, SQLModel, table=Tru
             "strategy": self.strategy.value,
             "requested_count": self.requested_count,
             "generated_count": self.generated_count,
+            "playlist_name": self.playlist_name,
             "blend_users": self.blend_users,
             "started_at": format_time_with_locale(self.started_at),
             "finished_at": format_time_with_locale(self.finished_at),

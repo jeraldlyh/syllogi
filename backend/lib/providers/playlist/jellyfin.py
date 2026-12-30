@@ -9,6 +9,8 @@ from lib.models.jellyfin import JellyfinLibrary
 from lib.models.provider import (
     ProviderError,
     ProviderPlaylist,
+    ProviderPlaylistEntry,
+    ProviderPlaylistListing,
     ProviderTrack,
     ProviderUser,
 )
@@ -19,7 +21,14 @@ logger = logging.getLogger(__name__)
 
 
 class JellyfinProvider(MusicPlaylistProvider):
-    """Music provider implementation for Jellyfin."""
+    """Music provider implementation for Jellyfin.
+
+    Removal is never used during restore: Jellyfin rewrites LinkedChildren from
+    resolved entries, dropping all dead/unresolvable entries.
+    """
+
+    supports_safe_entry_removal = False
+    track_ids_change_on_path_change = True
 
     async def _jellyfin(
         self,
@@ -45,6 +54,10 @@ class JellyfinProvider(MusicPlaylistProvider):
             raise ProviderError("Jellyfin API key and URL must be configured")
 
         base_headers = {
+            "Authorization": (
+                f'MediaBrowser Client="syllogi", Device="syllogi", '
+                f'Version="0.1.0", Token="{api_key}"'
+            ),
             "X-Emby-Token": api_key,
             "Content-Type": "application/json",
         }
@@ -106,6 +119,91 @@ class JellyfinProvider(MusicPlaylistProvider):
             )
             for item in data
         ]
+
+    async def get_all_playlists(self) -> list[ProviderPlaylist]:
+        """Return all playlists visible to any Jellyfin user.
+
+        Jellyfin's API-key endpoints do not expose OwnerUserId, so the owner is
+        resolved by probing edit permission for each user who can see the
+        playlist. This yields the owner or an edit-share user.
+        """
+
+        users = await self.get_users()
+        playlists_by_id: dict[str, tuple[ProviderPlaylist, list[str]]] = {}
+        failures: list[str] = []
+
+        for user in users:
+            if not user.id:
+                continue
+
+            try:
+                playlists = await self.get_playlists(user_id=user.id)
+            except (httpx.HTTPError, ProviderError, ValueError) as exc:
+                logger.warning(
+                    f"Failed to list Jellyfin playlists for user '{user.name}': {exc}"
+                )
+                failures.append(f"Jellyfin playlists for user '{user.name}'")
+                continue
+
+            for playlist in playlists:
+                if not playlist.id:
+                    continue
+
+                existing = playlists_by_id.get(playlist.id)
+                if existing is None:
+                    playlists_by_id[playlist.id] = (playlist, [user.id])
+                elif user.id not in existing[1]:
+                    existing[1].append(user.id)
+
+        result: list[ProviderPlaylist] = []
+        for playlist, candidate_user_ids in playlists_by_id.values():
+            owner_id = await self._find_editable_user(
+                playlist_id=playlist.id, candidate_user_ids=candidate_user_ids
+            )
+            result.append(
+                ProviderPlaylist(
+                    id=playlist.id,
+                    name=playlist.name,
+                    owner_id=owner_id,
+                )
+            )
+
+        return ProviderPlaylistListing(result, failures)
+
+    async def _find_editable_user(
+        self, *, playlist_id: str, candidate_user_ids: list[str]
+    ) -> str:
+        for user_id in candidate_user_ids:
+            try:
+                await self._jellyfin(
+                    f"/Playlists/{playlist_id}/Items",
+                    method="POST",
+                    params={"userId": user_id},
+                )
+                return user_id
+            except httpx.HTTPStatusError as exc:
+                status_code = (
+                    exc.response.status_code if exc.response is not None else None
+                )
+                if status_code in (403, 404):
+                    continue
+                logger.warning(
+                    f"Failed to check edit access for Jellyfin playlist "
+                    f"'{playlist_id}' as user '{user_id}': {exc}"
+                )
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning(
+                    f"Failed to check edit access for Jellyfin playlist "
+                    f"'{playlist_id}' as user '{user_id}': {exc}"
+                )
+
+        if candidate_user_ids:
+            logger.warning(
+                f"Unable to find an editable Jellyfin user for playlist '{playlist_id}'"
+            )
+            return candidate_user_ids[0]
+
+        return ""
 
     async def get_or_create_playlist(
         self,
@@ -268,6 +366,58 @@ class JellyfinProvider(MusicPlaylistProvider):
             },
         )
 
+    async def get_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+    ) -> list[ProviderPlaylistEntry]:
+        """Return ordered playlist entries.
+
+        Jellyfin only exposes visible, resolvable items. Dead LinkedChildren
+        and the raw LinkedChildren array are not exposed by the API.
+        """
+
+        if not owner_id:
+            raise ProviderError("Jellyfin playlist owner is required")
+
+        response = await self._jellyfin(
+            f"/Playlists/{playlist_id}/Items", params={"userId": owner_id}
+        )
+
+        return [
+            ProviderPlaylistEntry(
+                entry_id=item.get("PlaylistItemId", ""),
+                track_id=item.get("Id", ""),
+            )
+            for item in response.get("Items", [])
+        ]
+
+    async def insert_playlist_entry(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+        track_id: str,
+        index: int,
+    ) -> None:
+        """Insert a track at the given raw LinkedChildren position.
+
+        The index can differ from the visible entry index when dead or hidden
+        LinkedChildren exist.
+        """
+
+        await self._jellyfin(
+            f"/Playlists/{playlist_id}/Items",
+            method="POST",
+            params={
+                "playlistId": playlist_id,
+                "userId": owner_id,
+                "ids": track_id,
+                "position": index,
+            },
+        )
+
     async def search_track(
         self, *, artist_name: str, title: str, album: str, year: str
     ) -> list[ProviderTrack]:
@@ -310,6 +460,7 @@ class JellyfinProvider(MusicPlaylistProvider):
                 artists=item.get("Artists", []),
                 duration_ticks=item.get("CumulativeRunTimeTicks", 0),
                 year=str(item.get("ProductionYear", "")),
+                path=item.get("Path", ""),
             )
             for item in data
         ]
@@ -493,11 +644,16 @@ class JellyfinProvider(MusicPlaylistProvider):
         await self.rescan_library()
 
         waited = 0
+        scan_started = False
+        start_grace_seconds = min(30, max_wait_seconds)
 
         while waited < max_wait_seconds:
-            if not await self.is_scanning_library():
+            if await self.is_scanning_library():
+                scan_started = True
+            elif scan_started or waited >= start_grace_seconds:
                 logger.info("Jellyfin library scan complete")
                 return
+
             await asyncio.sleep(poll_interval_seconds)
             waited += poll_interval_seconds
 

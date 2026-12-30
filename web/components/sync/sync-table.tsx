@@ -32,6 +32,7 @@ import {
   formatDateTime,
   formatDuration,
 } from "@/lib/utils";
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Button } from "../ui/button";
 import { SortDirection, SortIcon } from "../common/sort-icon";
@@ -245,11 +246,7 @@ export const SyncSessionTable = () => {
   };
   const renderTable = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex items-center justify-center py-6">
-          <Text className="text-muted-foreground italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (isError) {

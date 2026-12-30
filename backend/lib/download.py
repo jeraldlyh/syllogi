@@ -1,30 +1,80 @@
+import asyncio
 import logging
 import os
 import uuid
+from pathlib import Path
 
 from fastapi import HTTPException, status
 
 from db.download_session import get_download_session_by_id, update_download_session
 from db.models.download_session import DownloadSession, DownloadSessionStatus
+from db.models.upgrade_session import UpgradeSession, UpgradeSessionStatus
 from db.session import get_isolated_session
+from db.upgrade_session import get_upgrade_session_by_id, update_upgrade_session
 from lib.env import is_slskd_configured
+from lib.library import get_library_directory, trigger_library_sweep
 from lib.models.common import ExternalTrack
 from lib.models.provider import ProviderTrack
+from lib.playlist_restore import (
+    PlaylistEntrySnapshot,
+    restore_playlists,
+    snapshot_playlists,
+)
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.providers.playlist.base import MusicPlaylistProvider
 from lib.slskd import download_track_slskd
-from lib.tagger import tag_audio_file
+from lib.tagger import carry_over_metadata, tag_audio_file
 from lib.track import find_track
 from lib.utils import (
+    LOSSLESS_EXTENSIONS,
     format_exception,
     get_existing_track_path,
     get_now,
     is_track_exists_in_path,
     is_track_lossless,
+    normalize_unicode,
 )
 from lib.youtube import download_track_youtube
 
 logger = logging.getLogger(__name__)
+
+
+MAX_ERROR_MESSAGE_LENGTH = 1024
+
+_upgrade_lock = asyncio.Lock()
+
+
+class LosslessUpgradeError(Exception):
+    """Raised when a lossless upgrade cannot safely replace the original file."""
+
+
+def _truncate_error_message(message: str) -> str:
+    if len(message) <= MAX_ERROR_MESSAGE_LENGTH:
+        return message
+
+    return f"{message[: MAX_ERROR_MESSAGE_LENGTH - 1]}…"
+
+
+def _format_playlist_error(failed_playlists: list[str]) -> str:
+    return _truncate_error_message(
+        f"Could not restore to: {', '.join(failed_playlists)}"
+    )
+
+
+def _exception_summary(e: Exception) -> str:
+    return str(e) or type(e).__name__
+
+
+def _library_relative_path(path: str | None) -> str:
+    if not path:
+        return ""
+
+    try:
+        return normalize_unicode(
+            str(Path(path).resolve().relative_to(get_library_directory()))
+        )
+    except OSError, RuntimeError, TypeError, ValueError:
+        return ""
 
 
 async def download_missing_tracks(
@@ -104,6 +154,7 @@ async def download_missing_tracks(
                     year=song.year,
                     genres=mb_track.genres if mb_track else [],
                     duration=duration,
+                    musicbrainz_id=mb_track.id if mb_track else "",
                 )
             logger.info(f"{formatted_name}: DOWNLOADED")
         else:
@@ -113,15 +164,94 @@ async def download_missing_tracks(
     return found_tracks_after_download, missing_tracks_after_download
 
 
+async def upgrade_track(
+    *,
+    artist_name: str,
+    track_name: str,
+    album_name: str,
+    duration: int,
+    existing_path: str,
+) -> str | None:
+    """Attempt to upgrade a single track to FLAC via slskd.
+
+    The existing file is only removed after the lossless download succeeds and
+    its tags and cover art have been carried over.
+    """
+
+    if not is_slskd_configured():
+        return None
+
+    formatted_name = f"{artist_name} - {album_name}: {track_name}"
+    logger.info(f"{formatted_name}: Attempting lossless upgrade via slskd")
+
+    if is_track_lossless(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    ):
+        raise LosslessUpgradeError(
+            "A FLAC file already exists at the target; refusing to overwrite it"
+        )
+
+    flac_path = await download_track_slskd(
+        artist_name=artist_name,
+        track_name=track_name,
+        album_name=album_name,
+        duration=duration,
+        lossless_only=True,
+    )
+
+    if not flac_path:
+        logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED, keeping original file")
+        return None
+
+    if Path(flac_path).suffix.lower() not in LOSSLESS_EXTENSIONS or not os.path.exists(
+        flac_path
+    ):
+        raise LosslessUpgradeError(
+            "Lossless download finished but the FLAC file could not be located; original file kept"
+        )
+
+    try:
+        await carry_over_metadata(
+            existing_path, flac_path, artist_name=artist_name, album_name=album_name
+        )
+    except Exception as e:
+        logger.warning(
+            f"{formatted_name}: Failed to carry over metadata to {flac_path}: {e}"
+        )
+        try:
+            os.remove(flac_path)
+        except OSError as remove_error:
+            logger.warning(
+                f"{formatted_name}: Failed to remove untagged FLAC: {remove_error}"
+            )
+            raise LosslessUpgradeError(
+                "Downloaded FLAC could not be tagged and could not be removed; original file kept"
+            ) from remove_error
+
+        raise LosslessUpgradeError(
+            "Downloaded FLAC could not be tagged and was removed; original file kept"
+        ) from e
+
+    if Path(existing_path).suffix.lower() not in LOSSLESS_EXTENSIONS:
+        try:
+            os.remove(existing_path)
+        except OSError as e:
+            logger.warning(f"{formatted_name}: Failed to remove non-lossless file: {e}")
+
+    logger.info(f"{formatted_name}: UPGRADED TO LOSSLESS")
+
+    return flac_path
+
+
 async def upgrade_non_lossless_tracks(
     *,
     tracks: list[ProviderTrack],
 ) -> list[ProviderTrack]:
     """Attempt to upgrade non-lossless tracks to FLAC via slskd.
 
-    For each track that exists on disk in a non-lossless format, the old file is
-    deleted before attempting the FLAC download. If the download fails, the track
-    will be re-downloaded from scratch on the next sync.
+    For each track that exists on disk in a non-lossless format, a lossless
+    download is attempted. The old file is only removed after the download
+    succeeds, so a failed upgrade keeps the original file.
 
     Returns a list of tracks that were successfully upgraded.
     """
@@ -135,7 +265,6 @@ async def upgrade_non_lossless_tracks(
         track_name = track.track_name
         album_name = track.album_name
         duration = int(track.duration_ticks / 10_000_000) if track.duration_ticks else 0
-        formatted_name = f"{artist_name} - {album_name}: {track_name}"
 
         if not is_track_exists_in_path(
             artist_name=artist_name, track_name=track_name, album_name=album_name
@@ -155,29 +284,21 @@ async def upgrade_non_lossless_tracks(
             continue
 
         try:
-            os.remove(existing_path)
-            logger.info(f"{formatted_name}: Removed non-lossless file for upgrade")
-        except OSError as e:
+            is_success = await upgrade_track(
+                artist_name=artist_name,
+                track_name=track_name,
+                album_name=album_name,
+                duration=duration,
+                existing_path=existing_path,
+            )
+        except LosslessUpgradeError as e:
             logger.warning(
-                f"{formatted_name}: Failed to remove non-lossless file, skipping upgrade: {e}"
+                f"Failed to upgrade {artist_name} - {album_name}: {track_name}: {e}"
             )
             continue
 
-        logger.info(f"{formatted_name}: Attempting lossless upgrade via slskd")
-
-        is_success = await download_track_slskd(
-            artist_name=artist_name,
-            track_name=track_name,
-            album_name=album_name,
-            duration=duration,
-            lossless_only=True,
-        )
-
         if is_success:
             upgraded.append(track)
-            logger.info(f"{formatted_name}: UPGRADED TO LOSSLESS")
-        else:
-            logger.info(f"{formatted_name}: LOSSLESS UPGRADE FAILED")
 
     return upgraded
 
@@ -245,3 +366,170 @@ async def download_single_track(
         finally:
             if download_session:
                 update_download_session(session, download_session)
+
+
+async def upgrade_track_task(
+    *,
+    provider: MusicPlaylistProvider,
+    upgrade_session_id: uuid.UUID,
+    existing_path: str,
+    duration: int,
+) -> None:
+    """Upgrade a single library track to lossless."""
+
+    async with _upgrade_lock:
+        upgrade_session: UpgradeSession | None = None
+        final_status = UpgradeSessionStatus.failed
+        final_error_message: str | None = None
+        final_restored_playlists = 0
+        final_finished_at = None
+
+        with get_isolated_session() as session:
+            try:
+                upgrade_session = get_upgrade_session_by_id(session, upgrade_session_id)
+                if not upgrade_session:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Unable to find upgrade session with ID: {upgrade_session_id}",
+                    )
+
+                final_restored_playlists = upgrade_session.restored_playlists
+                upgrade_session.status = UpgradeSessionStatus.downloading
+                update_upgrade_session(session, upgrade_session)
+
+                old_track_id: str | None = None
+                snapshots: list[PlaylistEntrySnapshot] = []
+                snapshot_failed = False
+                snapshot_failed_playlists: list[str] = []
+                snapshot_track_missing = False
+
+                try:
+                    (
+                        old_track_id,
+                        snapshots,
+                        snapshot_failed_playlists,
+                    ) = await snapshot_playlists(
+                        provider,
+                        artist_name=upgrade_session.artist_name,
+                        track_name=upgrade_session.track_name,
+                        album_name=upgrade_session.album_name,
+                        duration=duration,
+                        path=upgrade_session.path,
+                    )
+                    snapshot_track_missing = old_track_id is None
+                except Exception:
+                    logger.exception("Failed to snapshot playlists")
+                    old_track_id, snapshots = None, []
+                    snapshot_failed = True
+
+                new_track_path = await upgrade_track(
+                    artist_name=upgrade_session.artist_name,
+                    track_name=upgrade_session.track_name,
+                    album_name=upgrade_session.album_name,
+                    duration=duration,
+                    existing_path=existing_path,
+                )
+
+                if new_track_path:
+                    final_status = UpgradeSessionStatus.completed
+                    new_relative_path = _library_relative_path(new_track_path)
+                    error_parts: list[str] = []
+
+                    if snapshot_failed:
+                        error_parts.append(
+                            "Playlist snapshot failed; playlists were not updated"
+                        )
+                    elif snapshot_track_missing:
+                        error_parts.append(
+                            "Could not identify the track on the music server; playlists were not updated"
+                        )
+
+                    rescan_error: str | None = None
+
+                    try:
+                        await provider.wait_for_rescan()
+                    except Exception as e:
+                        logger.exception("Failed to rescan library after upgrade")
+                        rescan_error = f"Library rescan failed: {_exception_summary(e)}"
+
+                    try:
+                        restored_count, failed_playlists = await restore_playlists(
+                            provider,
+                            snapshots,
+                            old_track_id=old_track_id or "",
+                            artist_name=upgrade_session.artist_name,
+                            track_name=upgrade_session.track_name,
+                            album_name=upgrade_session.album_name,
+                            duration=duration,
+                            path=new_relative_path,
+                        )
+                    except Exception:
+                        logger.exception("Failed to restore playlists")
+                        restored_count = 0
+                        failed_playlists = list(
+                            dict.fromkeys(
+                                snapshot.playlist_name for snapshot in snapshots
+                            )
+                        )
+
+                    final_restored_playlists = restored_count
+                    failed_playlists = list(
+                        dict.fromkeys(snapshot_failed_playlists + failed_playlists)
+                    )
+
+                    if failed_playlists:
+                        error_parts.append(_format_playlist_error(failed_playlists))
+
+                    if rescan_error:
+                        error_parts.append(rescan_error)
+
+                    try:
+                        trigger_library_sweep(force=True)
+                    except Exception:
+                        logger.exception(
+                            "Failed to trigger library sweep after upgrade"
+                        )
+                        error_parts.append("Library sweep failed to start")
+
+                    final_error_message = (
+                        _truncate_error_message("; ".join(error_parts))
+                        if error_parts
+                        else None
+                    )
+                else:
+                    final_status = UpgradeSessionStatus.failed
+                    final_error_message = (
+                        "No lossless match found on Soulseek; original file kept"
+                    )
+
+                final_finished_at = get_now()
+
+            except LosslessUpgradeError as e:
+                logger.warning(f"Upgrade session failed: {e}")
+                if upgrade_session:
+                    final_status = UpgradeSessionStatus.failed
+                    final_finished_at = get_now()
+                    final_error_message = _truncate_error_message(str(e))
+            except Exception as e:
+                logger.exception("Upgrade session failed")
+                if upgrade_session:
+                    if final_status == UpgradeSessionStatus.completed:
+                        final_error_message = _truncate_error_message(
+                            f"Upgrade completed but a later step failed: "
+                            f"{format_exception(e)}"
+                        )
+                    else:
+                        final_status = UpgradeSessionStatus.failed
+                        final_error_message = _truncate_error_message(
+                            format_exception(e)
+                        )
+
+                    final_finished_at = get_now()
+            finally:
+                if upgrade_session:
+                    session.rollback()
+                    upgrade_session.status = final_status
+                    upgrade_session.finished_at = final_finished_at
+                    upgrade_session.error_message = final_error_message
+                    upgrade_session.restored_playlists = final_restored_playlists
+                    update_upgrade_session(session, upgrade_session)

@@ -11,6 +11,8 @@ from lib.models.provider import (
     ProviderAuthError,
     ProviderError,
     ProviderPlaylist,
+    ProviderPlaylistEntry,
+    ProviderPlaylistListing,
     ProviderTrack,
     ProviderUser,
 )
@@ -21,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 class NavidromeProvider(MusicPlaylistProvider):
     """Navidrome music server provider using the Subsonic REST API v1.16.1."""
+
+    supports_safe_entry_removal = True
 
     def __init__(self) -> None:
         self._bearer_token: str | None = None
@@ -169,13 +173,33 @@ class NavidromeProvider(MusicPlaylistProvider):
             logger.error(f"Failed to obtain Navidrome bearer token: {exc}")
             return None
 
+    @staticmethod
+    def _playlist_http_error(exc: httpx.HTTPStatusError) -> ProviderError:
+        status_code = exc.response.status_code
+
+        if status_code == 403:
+            return ProviderError(
+                "Navidrome denied access to the playlist (HTTP 403): the configured "
+                "account is not an admin and does not own this playlist"
+            )
+
+        if status_code == 409:
+            return ProviderError(
+                "Navidrome playlist is not editable (HTTP 409): smart and synced "
+                "playlists cannot be modified"
+            )
+
+        return ProviderError(f"Navidrome playlist request failed (HTTP {status_code})")
+
     async def _api(
         self,
         endpoint: str,
         *,
         params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
         http_method: str = "GET",
         timeout: float = 30.0,
+        raise_on_forbidden: bool = False,
     ) -> Any:
         """HTTP helper for the Navidrome HTTP REST API (bearer token auth).
 
@@ -207,6 +231,7 @@ class NavidromeProvider(MusicPlaylistProvider):
                     method=http_method.upper(),
                     url=request_url,
                     params=params,
+                    json=json,
                     headers=headers,
                     timeout=timeout,
                 )
@@ -231,11 +256,23 @@ class NavidromeProvider(MusicPlaylistProvider):
 
                 try:
                     return await _http()
+                except httpx.HTTPStatusError as retry_exc:
+                    if raise_on_forbidden and retry_exc.response.status_code in (
+                        403,
+                        409,
+                    ):
+                        raise self._playlist_http_error(retry_exc) from retry_exc
+                    logger.error(
+                        f"Navidrome http error after retrying with new token {retry_exc}"
+                    )
+                    return {}
                 except (httpx.HTTPError, ValueError) as retry_exc:
                     logger.error(
                         f"Navidrome http error after retrying with new token {retry_exc}"
                     )
                     return {}
+            if raise_on_forbidden and exc.response.status_code in (403, 409):
+                raise self._playlist_http_error(exc) from exc
             logger.error(
                 f"Navidrome HTTP API HTTP error {exc.response.status_code}: {exc}",
             )
@@ -307,6 +344,47 @@ class NavidromeProvider(MusicPlaylistProvider):
             )
             for playlist in playlists
         ]
+
+    async def get_all_playlists(self) -> list[ProviderPlaylist]:
+        """Return all editable playlists visible to the configured Navidrome account."""
+
+        all_playlists: list[dict[str, Any]] = []
+        start = 0
+        page_size = 100
+
+        while True:
+            page = await self._api(
+                "api/playlist",
+                params={
+                    "_start": str(start),
+                    "_end": str(start + page_size),
+                    "_sort": "name",
+                    "_order": "ASC",
+                },
+            )
+            if not isinstance(page, list):
+                raise ProviderError("Failed to fetch playlists from Navidrome")
+
+            if not page:
+                break
+
+            all_playlists.extend(row for row in page if isinstance(row, dict))
+            if len(page) < page_size:
+                break
+
+            start += page_size
+
+        return ProviderPlaylistListing(
+            [
+                ProviderPlaylist(
+                    id=str(row.get("id", "")),
+                    name=str(row.get("name", "")),
+                    owner_id=str(row.get("ownerId") or ""),
+                )
+                for row in all_playlists
+                if row.get("id") and not row.get("rules") and not row.get("sync")
+            ]
+        )
 
     async def get_or_create_playlist(
         self,
@@ -515,6 +593,127 @@ class NavidromeProvider(MusicPlaylistProvider):
             password=password,
         )
 
+    async def get_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+    ) -> list[ProviderPlaylistEntry]:
+        """Return ordered playlist entries, including missing tracks, via the native API."""
+
+        data = await self._api(
+            f"api/playlist/{playlist_id}/tracks", raise_on_forbidden=True
+        )
+
+        if not isinstance(data, list):
+            raise ProviderError("Failed to fetch playlist entries from Navidrome")
+
+        entries = [
+            ProviderPlaylistEntry(
+                entry_id=str(row.get("id", "")),
+                track_id=str(row.get("mediaFileId", "")),
+                is_missing=bool(row.get("missing", False)),
+            )
+            for row in data
+            if isinstance(row, dict)
+        ]
+        entries.sort(
+            key=lambda entry: (
+                (0, int(entry.entry_id)) if entry.entry_id.isdigit() else (1, 0)
+            )
+        )
+        return entries
+
+    async def remove_playlist_entries(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+        entry_ids: list[str],
+    ) -> None:
+        """Remove playlist entries by position ID via the native API."""
+
+        if not entry_ids:
+            return
+
+        entries = await self.get_playlist_entries(
+            playlist_id=playlist_id, owner_id=owner_id
+        )
+        valid_ids = {entry.entry_id for entry in entries}
+        ids_to_remove = [entry_id for entry_id in entry_ids if entry_id in valid_ids]
+
+        if not ids_to_remove:
+            return
+
+        result = await self._api(
+            f"api/playlist/{playlist_id}/tracks",
+            params={"id": ids_to_remove},
+            http_method="DELETE",
+            raise_on_forbidden=True,
+        )
+
+        if not result:
+            raise ProviderError("Failed to remove playlist entries in Navidrome")
+
+    async def insert_playlist_entry(
+        self,
+        *,
+        playlist_id: str,
+        owner_id: str,
+        track_id: str,
+        index: int,
+    ) -> None:
+        """Append a track via the native API and reorder it to the given index."""
+
+        entries = await self.get_playlist_entries(
+            playlist_id=playlist_id, owner_id=owner_id
+        )
+        existing_entry_ids = {entry.entry_id for entry in entries}
+        target_index = max(0, min(index, len(entries)))
+
+        result = await self._api(
+            f"api/playlist/{playlist_id}/tracks",
+            json={"ids": [track_id]},
+            http_method="POST",
+            raise_on_forbidden=True,
+        )
+
+        if not result:
+            raise ProviderError("Failed to add track to playlist in Navidrome")
+
+        entries = await self.get_playlist_entries(
+            playlist_id=playlist_id, owner_id=owner_id
+        )
+        new_entries = [
+            entry for entry in entries if entry.entry_id not in existing_entry_ids
+        ]
+
+        if not new_entries:
+            raise ProviderError(
+                "Added track not found in playlist entries after reload"
+            )
+
+        new_entry = new_entries[-1]
+        current_index = next(
+            (
+                position
+                for position, entry in enumerate(entries)
+                if entry.entry_id == new_entry.entry_id
+            ),
+            len(entries) - 1,
+        )
+
+        if current_index != target_index:
+            reorder_result = await self._api(
+                f"api/playlist/{playlist_id}/tracks/{new_entry.entry_id}",
+                json={"insert_before": str(target_index + 1)},
+                http_method="PUT",
+                raise_on_forbidden=True,
+            )
+
+            if not reorder_result:
+                raise ProviderError("Failed to move playlist entry in Navidrome")
+
     async def search_track(
         self, *, artist_name: str, title: str, album: str, year: str
     ) -> list[ProviderTrack]:
@@ -588,11 +787,16 @@ class NavidromeProvider(MusicPlaylistProvider):
         await self.rescan_library()
 
         waited = 0
+        scan_started = False
+        start_grace_seconds = min(30, max_wait_seconds)
 
         while waited < max_wait_seconds:
-            if not await self.is_scanning_library():
+            if await self.is_scanning_library():
+                scan_started = True
+            elif scan_started or waited >= start_grace_seconds:
                 logger.info("Navidrome library scan complete")
                 return
+
             await asyncio.sleep(poll_interval_seconds)
             waited += poll_interval_seconds
 

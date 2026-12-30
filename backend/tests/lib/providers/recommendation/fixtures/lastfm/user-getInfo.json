@@ -1,6 +1,6 @@
 {
   "user": {
-    "name": "xdevolution",
+    "name": "test_user",
     "age": "0",
     "subscriber": "0",
     "realname": "",
@@ -34,7 +34,7 @@
     },
     "country": "None",
     "gender": "n",
-    "url": "https://www.last.fm/user/xdevolution",
+    "url": "https://www.last.fm/user/test_user",
     "type": "user"
   }
 }

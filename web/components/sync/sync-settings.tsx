@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -238,6 +239,10 @@ export const SyncSettings = () => {
   };
 
   const renderPlaylists = (): React.JSX.Element => {
+    if (isLoading) {
+      return <TableSkeleton />;
+    }
+
     if (!playlists || playlists.length === 0) {
       return (
         <Text

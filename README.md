@@ -29,7 +29,7 @@ Full documentation lives at **[docs.syllogi.dev](https://docs.syllogi.dev)**:
 - **[Downloads](https://docs.syllogi.dev/docs/features/downloads)** - fetches tracks missing from your library via [slskd] or [yt-dlp] and triggers a library rescan.
 - **[Recommendations](https://docs.syllogi.dev/docs/features/recommendations)** - builds a daily playlist from your listening history — ListenBrainz by default, or Last.fm if selected — using one of four seeding strategies.
 - **[Charts](https://docs.syllogi.dev/docs/features/charts)** - browses globally trending tracks and queues any of them for download.
-- **[Library](https://docs.syllogi.dev/docs/features/library)** - browses and retags the audio files in your download directory from the dashboard.
+- **[Library](https://docs.syllogi.dev/docs/features/library)** - browses and retags the audio files in your download directory from the dashboard, including cover art and per-track FLAC upgrades.
 
 > [!NOTE]
 > From 1 December 2026, Last.fm requires a Pro subscription to hold an API key. Recommendations default to ListenBrainz, which needs no Pro; Last.fm remains available.
@@ -53,6 +53,9 @@ Full documentation lives at **[docs.syllogi.dev](https://docs.syllogi.dev)**:
 4. Open the dashboard at `http://localhost:8000` and register your first account.
 
 5. Add a playlist, set a sync schedule, setup recommendations, and **syllogi** will take it from there.
+
+> [!NOTE]
+> Jellyfin 12.0 or later is required. Earlier versions lack the playlist `position` parameter used when restoring playlists after a FLAC upgrade.
 
 ## Credits
 

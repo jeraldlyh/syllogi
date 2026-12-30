@@ -149,6 +149,40 @@ class TestGetAlbumInfo:
         assert len(result.tracks) == 1
 
 
+class TestSearchAlbums:
+    @respx.mock
+    async def test_returns_capped_cover_albums(self):
+        route = respx.get("https://api.deezer.com/search/album").mock(
+            return_value=httpx.Response(200, json=load_fixture("deezer/search-album"))
+        )
+
+        provider = _make_provider()
+        result = await provider.search_albums(artist_name="IU", album_name="Celebrity")
+
+        assert route.calls.last.request.url.params["q"] == "IU Celebrity"
+        assert len(result) == 6
+        assert result[0]["url"] == (
+            "https://cdn-images.dzcdn.net/images/cover/"
+            "9fcc61fee5df1b9e845a618feaa70b72/1000x1000-000000-80-0-0.jpg"
+        )
+        assert result[0]["thumbnail_url"] == (
+            "https://cdn-images.dzcdn.net/images/cover/"
+            "9fcc61fee5df1b9e845a618feaa70b72/250x250-000000-80-0-0.jpg"
+        )
+        assert result[0]["artist_name"] == "IU"
+
+    @respx.mock
+    async def test_returns_empty_on_error(self):
+        respx.get("https://api.deezer.com/search/album").mock(
+            return_value=httpx.Response(500)
+        )
+
+        provider = _make_provider()
+        result = await provider.search_albums(artist_name="IU", album_name="Celebrity")
+
+        assert result == []
+
+
 class TestGetChartTopTracks:
     @respx.mock
     async def test_returns_tracks(self):

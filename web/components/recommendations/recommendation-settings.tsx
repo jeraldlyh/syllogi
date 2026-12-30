@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import {
   AlertDialog,
@@ -309,11 +310,7 @@ export const Recommendations = () => {
     }
 
     if (isLoading) {
-      return (
-        <div className="py-6 text-center text-sm text-muted-foreground">
-          Loading recommendations...
-        </div>
-      );
+      return <TableSkeleton />;
     }
 
     if (!recommendations || recommendations.length === 0) {

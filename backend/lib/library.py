@@ -36,6 +36,7 @@ UPSERT_BATCH_SIZE = 100
 
 _sweep_lock = threading.Lock()
 _sweeping = False
+_sweep_requested = False
 _last_swept_at: float | None = None
 _last_swept_on: datetime | None = None
 _last_error: str | None = None
@@ -378,37 +379,47 @@ def get_scan_state() -> dict:
 
 
 def _run_sweep() -> None:
-    """Run one sweep on its own session, then release the running flag."""
+    """Run sweeps on separate sessions until no follow-up is pending."""
 
-    global _sweeping, _last_swept_at, _last_swept_on, _last_error
+    global _sweeping, _sweep_requested, _last_swept_at, _last_swept_on, _last_error
 
-    try:
-        with get_isolated_session() as session:
-            sweep_library(session)
+    while True:
+        try:
+            with get_isolated_session() as session:
+                sweep_library(session)
 
-        error = None
-    except Exception as e:
-        logger.exception("Library sweep failed")
-        error = str(e)
+            error = None
+        except Exception as e:
+            logger.exception("Library sweep failed")
+            error = str(e)
 
-    with _sweep_lock:
-        _sweeping = False
-        _last_swept_at = time.monotonic()
-        _last_swept_on = get_now()
-        _last_error = error
+        with _sweep_lock:
+            _last_swept_at = time.monotonic()
+            _last_swept_on = get_now()
+            _last_error = error
+
+            if not _sweep_requested:
+                _sweeping = False
+
+                return
+
+            _sweep_requested = False
 
 
 def trigger_library_sweep(force: bool = False) -> bool:
     """Start a sweep in the background unless one is running or the last is still fresh.
 
-    Returns whether a sweep was started. The walk blocks on network I/O for as
-    long as it takes, so it never runs inside a request.
+    A forced request during a sweep queues a follow-up and returns False.
+    Returns True only when a background worker was started.
     """
 
-    global _sweeping
+    global _sweeping, _sweep_requested
 
     with _sweep_lock:
         if _sweeping:
+            if force:
+                _sweep_requested = True
+
             return False
 
         if (

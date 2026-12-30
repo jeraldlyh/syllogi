@@ -26,11 +26,13 @@ from lib.models.library import AudioTags
 @pytest.fixture(autouse=True)
 def reset_sweep_state():
     library._sweeping = False
+    library._sweep_requested = False
     library._last_swept_at = None
     library._last_swept_on = None
     library._last_error = None
     yield
     library._sweeping = False
+    library._sweep_requested = False
     library._last_swept_at = None
 
 
@@ -606,10 +608,35 @@ class TestSweepLibrary:
 
 
 class TestTriggerLibrarySweep:
-    def test_refuses_to_start_a_second_sweep_while_one_runs(self):
-        library._sweeping = True
+    @pytest.mark.parametrize(
+        ("force", "fail_first"), [(False, False), (True, False), (True, True)]
+    )
+    def test_coalesces_only_forced_requests_during_sweep(self, force, fail_first):
+        scanning_states = []
+        started = []
 
-        assert trigger_library_sweep() is False
+        def sweep(_session):
+            scanning_states.append(library.get_scan_state()["scanning"])
+            if len(scanning_states) == 1:
+                started.append(trigger_library_sweep(force=force))
+                started.append(trigger_library_sweep(force=force))
+                if fail_first:
+                    raise OSError("Sweep failed")
+
+        with (
+            patch("lib.library.threading.Thread") as thread,
+            patch("lib.library.get_isolated_session"),
+            patch("lib.library.sweep_library", side_effect=sweep),
+        ):
+            assert trigger_library_sweep() is True
+            library._run_sweep()
+
+        thread.assert_called_once()
+        assert started == [False, False]
+        assert scanning_states == ([True, True] if force else [True])
+        assert library._sweeping is False
+        assert library._sweep_requested is False
+        assert library.get_scan_state()["error"] is None
 
     def test_skips_a_sweep_while_the_last_one_is_still_fresh(self):
         import time

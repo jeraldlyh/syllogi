@@ -20,9 +20,12 @@ from lib.models.slskd import (
 )
 from lib.providers.metadata.musicbrainz import MusicBrainzMetadataProvider
 from lib.utils import (
-    find_downloaded_file,
+    find_downloaded_files,
     get_download_path,
+    get_existing_track_path,
     is_track_exists_in_path,
+    is_track_lossless,
+    normalize_file_path,
     set_media_permissions,
 )
 
@@ -30,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 SEARCH_POLL_INTERVAL = 10
 SEARCH_MAX_RETRIES = 18
+
+HEALTH_CHECK_TIMEOUT = 5
 
 DOWNLOAD_RETRY_INTERVAL = 15
 QUEUE_DOWNLOAD_MAX_RETRIES = 3
@@ -50,6 +55,7 @@ async def _slskd(
     *,
     method: str = "GET",
     json: Any = None,
+    timeout: float = 30,
 ) -> Any:
     """Make a request to the slskd API."""
 
@@ -58,7 +64,7 @@ async def _slskd(
 
     headers = {"X-API-Key": str(api_key)}
 
-    async with httpx.AsyncClient(verify=False, timeout=30) as client:
+    async with httpx.AsyncClient(verify=False, timeout=timeout) as client:
         response = await client.request(
             method=method, url=str(url).rstrip("/") + path, headers=headers, json=json
         )
@@ -72,6 +78,16 @@ async def _slskd(
         if "application/json" in content_type:
             return response.json()
         return response.text
+
+
+async def is_slskd_reachable() -> bool:
+    """Check whether slskd answers its health endpoint."""
+
+    try:
+        await _slskd("/health", timeout=HEALTH_CHECK_TIMEOUT)
+        return True
+    except httpx.HTTPError:
+        return False
 
 
 async def _search_slskd_track(search_text: str) -> str:
@@ -175,6 +191,21 @@ async def _queue_download(username: str, filename: str, size: int) -> bool:
     return False
 
 
+def _get_local_download_path(filename: str, remote_root: str | None = None) -> str:
+    download_dir = str(get_environment_variable("DOWNLOAD_DIR"))
+    parts = filename.replace("\\", "/").split("/")
+
+    if remote_root is not None:
+        if parts and parts[0] == remote_root:
+            parts = parts[1:]
+    elif len(parts) > 1:
+        parts = parts[1:]
+
+    if len(parts) >= 2:
+        return os.path.join(download_dir, parts[-2], parts[-1])
+    return os.path.join(download_dir, parts[-1])
+
+
 async def _get_downloads() -> list[SlskdDownloadResult]:
     """Fetch current downloads from slskd."""
 
@@ -192,21 +223,9 @@ async def _get_downloads() -> list[SlskdDownloadResult]:
 
             for file in files:
                 filename = file.get("filename", "")
-                local_relative = filename.replace("\\", "/")
-                parts = local_relative.split("/")
-
                 dir_root = directory.get("directory", "")
                 remote_root = dir_root.replace("\\", "/").split("/")[0]
-
-                if parts and parts[0] == remote_root:
-                    parts = parts[1:]
-
-                download_dir = str(get_environment_variable("DOWNLOAD_DIR"))
-
-                if len(parts) >= 2:
-                    local_path = os.path.join(download_dir, parts[-2], parts[-1])
-                else:
-                    local_path = os.path.join(download_dir, parts[-1])
+                local_path = _get_local_download_path(filename, remote_root)
 
                 slskd_files.append(
                     SlskdDownloadFile(
@@ -313,12 +332,63 @@ def _cleanup_empty_dirs(src: Path, dest: Path) -> None:
             break
 
 
+def _get_preexisting_download_paths(filename: str) -> set[str]:
+    paths = set(find_downloaded_files(filename=filename))
+    guessed_path = _get_local_download_path(filename)
+    if os.path.isfile(guessed_path):
+        paths.add(guessed_path)
+
+    return {normalize_file_path(path) for path in paths}
+
+
+def _resolve_downloaded_file(
+    downloaded_file: SlskdDownloadFile,
+    preexisting_paths: set[str] | None = None,
+) -> str | None:
+    if downloaded_file.size is None:
+        return None
+
+    excluded = {normalize_file_path(path) for path in preexisting_paths or set()}
+    extension = Path(downloaded_file.filename.replace("\\", "/")).suffix.lower()
+    local_path = downloaded_file.local_path or None
+
+    if (
+        local_path
+        and os.path.isfile(local_path)
+        and normalize_file_path(local_path) not in excluded
+        and Path(local_path).suffix.lower() == extension
+    ):
+        try:
+            if os.path.getsize(local_path) == downloaded_file.size:
+                return local_path
+        except OSError:
+            pass
+
+    matches = find_downloaded_files(
+        filename=downloaded_file.filename,
+        size=downloaded_file.size,
+        exclude=excluded,
+    )
+
+    if len(matches) == 1:
+        return matches[0]
+
+    if len(matches) > 1:
+        logger.warning(
+            f"Ambiguous: {len(matches)} downloaded files match {downloaded_file.filename}"
+        )
+    return None
+
+
 async def _rename_slskd_download(
     downloaded_file: SlskdDownloadFile,
     artist_name: str,
     track_name: str,
     album_name: str,
-) -> bool:
+    lossless_only: bool = False,
+    resolved_path: str | None = None,
+    preexisting_paths: set[str] | None = None,
+) -> str | None:
     """Move a completed slskd download to the standard download path.
 
     Mirrors the format used by the YouTube downloader:
@@ -326,61 +396,86 @@ async def _rename_slskd_download(
     or
       {DOWNLOAD_DIR}/{artist}/{track}.{ext}
 
-    Returns True if the file exists at the correct location after the operation.
+    Returns the path of the moved file, or None if no file was placed.
     """
-    if is_track_exists_in_path(
-        artist_name=artist_name, track_name=track_name, album_name=album_name
-    ):
-        logger.info(
-            f"slskd file already at correct location for: {artist_name} - {track_name}"
-        )
-        return True
+    if resolved_path is None:
+        resolved_path = _resolve_downloaded_file(downloaded_file, preexisting_paths)
 
-    local_path = downloaded_file.local_path if downloaded_file.local_path else None
-
-    if not local_path or not os.path.isfile(local_path):
-        local_path = find_downloaded_file(filename=downloaded_file.filename)
-
-    if not local_path:
+    if not resolved_path:
         logger.warning(
             f"Could not locate downloaded slskd file: {downloaded_file.local_path}"
         )
-        return False
+        return None
 
-    old_dir = Path(local_path).parent
-    ext = Path(local_path).suffix
+    old_dir = Path(resolved_path).parent
+    ext = Path(resolved_path).suffix
     target_path = get_download_path(artist_name, track_name, album_name) + ext
+
+    if os.path.exists(target_path) and (
+        normalize_file_path(resolved_path) == normalize_file_path(target_path)
+        or os.path.samefile(resolved_path, target_path)
+    ):
+        logger.info(
+            f"slskd download already at target for: {artist_name} - {track_name}"
+        )
+        return target_path
+
+    track_exists = is_track_lossless if lossless_only else is_track_exists_in_path
+
+    if track_exists(
+        artist_name=artist_name, track_name=track_name, album_name=album_name
+    ):
+        if lossless_only:
+            logger.warning(
+                f"FLAC already exists at target for: {artist_name} - {track_name}; refusing to overwrite"
+            )
+            return None
+
+        logger.info(
+            f"slskd file already at correct location for: {artist_name} - {track_name}"
+        )
+        return get_existing_track_path(
+            artist_name=artist_name, track_name=track_name, album_name=album_name
+        )
+
+    if os.path.exists(target_path):
+        logger.warning(
+            f"Target path already exists for: {artist_name} - {track_name}; refusing to overwrite"
+        )
+        return None
 
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     is_target_path_exist = os.path.exists(target_path)
 
     for attempt in range(1, MOVE_FILE_MAX_RETRIES + 1):
         try:
-            shutil.move(local_path, target_path)
+            shutil.move(resolved_path, target_path)
             break
         except OSError as e:
             if (
                 not is_target_path_exist
                 and os.path.exists(target_path)
-                and not os.path.samefile(local_path, target_path)
+                and not os.path.samefile(resolved_path, target_path)
             ):
                 os.remove(target_path)
 
             if e.errno == errno.EBUSY and attempt < MOVE_FILE_MAX_RETRIES:
                 logger.warning(
-                    f"[{attempt}/{MOVE_FILE_MAX_RETRIES}] File busy, retrying move in {MOVE_FILE_RETRY_INTERVAL}s: {local_path}"
+                    f"[{attempt}/{MOVE_FILE_MAX_RETRIES}] File busy, retrying move in {MOVE_FILE_RETRY_INTERVAL}s: {resolved_path}"
                 )
                 await asyncio.sleep(MOVE_FILE_RETRY_INTERVAL)
 
+    if not os.path.isfile(target_path):
+        logger.error(f"Failed to move download: {resolved_path} -> {target_path}")
+        return None
+
     set_media_permissions(target_path)
-    logger.debug(f"Renamed download: {local_path} -> {target_path}")
+    logger.debug(f"Renamed download: {resolved_path} -> {target_path}")
 
     download_dir = Path(str(get_environment_variable("DOWNLOAD_DIR")))
     _cleanup_empty_dirs(src=old_dir, dest=download_dir)
 
-    return is_track_exists_in_path(
-        artist_name=artist_name, track_name=track_name, album_name=album_name
-    )
+    return target_path
 
 
 def _get_ranked_candidates(
@@ -389,6 +484,8 @@ def _get_ranked_candidates(
     track_name: str,
     duration: int,
     lossless_only: bool = False,
+    artist_alias: str | None = None,
+    album_name: str = "",
 ) -> list[SlskdTrackCandidate]:
     """Return all valid candidates from slskd search results, sorted by quality (best first)."""
 
@@ -406,6 +503,9 @@ def _get_ranked_candidates(
                 artist_name=artist_name,
                 track_name=track_name,
                 duration=duration,
+                lossless_only=lossless_only,
+                artist_alias=artist_alias,
+                album_name=album_name,
             ):
                 candidates.append(
                     SlskdTrackCandidate(username=entry.username, file=file)
@@ -418,22 +518,26 @@ def _get_ranked_candidates(
     )
 
 
-def _delete_downloaded_file(downloaded_file: SlskdDownloadFile) -> None:
+def _delete_downloaded_file(
+    downloaded_file: SlskdDownloadFile,
+    resolved_path: str | None = None,
+    preexisting_paths: set[str] | None = None,
+) -> None:
     """Delete a downloaded file from disk.
 
     Used to clean up files that were successfully downloaded but could not be
     renamed to the standard path, so they do not live in an improper location.
     """
-    local_path = downloaded_file.local_path if downloaded_file.local_path else None
+    if resolved_path is None:
+        resolved_path = _resolve_downloaded_file(downloaded_file, preexisting_paths)
 
-    if not local_path or not os.path.isfile(local_path):
-        local_path = find_downloaded_file(filename=downloaded_file.filename)
-
-    if local_path:
+    if resolved_path:
         try:
-            os.remove(local_path)
+            os.remove(resolved_path)
         except OSError as e:
-            logger.warning(f"Failed to delete improperly named file {local_path}: {e}")
+            logger.warning(
+                f"Failed to delete improperly named file {resolved_path}: {e}"
+            )
 
 
 async def _delete_slskd_search(search_id: str) -> None:
@@ -465,20 +569,21 @@ async def download_track_slskd(
     album_name: str = "",
     duration: int = 0,
     lossless_only: bool = False,
-) -> bool:
+) -> str | None:
     """Search for a track on Soulseek via slskd and download it.
 
-    Returns True if the download completed successfully, False otherwise.
+    Returns the path of the downloaded file, or None if the download failed.
     """
 
     search_id: str | None = None
+    artist_alias: str | None = None
     search_query = f"{artist_name} {track_name}"
 
     try:
         search_id = await _search_slskd_track(search_text=search_query)
 
         if not await _is_slskd_search_completed(search_id=search_id):
-            return False
+            return None
 
         results = await _get_slskd_search_results(search_id)
 
@@ -490,7 +595,7 @@ async def download_track_slskd(
 
             if not artist_alias or artist_alias.lower() == artist_name.lower():
                 logger.warning(f"No artist alias found for {artist_name}")
-                return False
+                return None
 
             search_query = f"{artist_alias} {track_name}"
 
@@ -501,7 +606,7 @@ async def download_track_slskd(
             search_id = await _search_slskd_track(search_text=search_query)
 
             if not await _is_slskd_search_completed(search_id=search_id):
-                return False
+                return None
 
             results = await _get_slskd_search_results(search_id)
 
@@ -511,16 +616,19 @@ async def download_track_slskd(
             track_name=track_name,
             duration=duration,
             lossless_only=lossless_only,
+            artist_alias=artist_alias,
+            album_name=album_name,
         )
 
         if not candidates:
             logger.warning(f"No suitable file found for: {search_query}")
-            return False
+            return None
 
         logger.info(f"Found {len(candidates)} candidate(s) for: {search_query}")
 
         for i, candidate in enumerate(candidates, start=1):
             downloaded_file: SlskdDownloadFile | None = None
+            preexisting_paths = _get_preexisting_download_paths(candidate.file.filename)
 
             try:
                 logger.info(
@@ -546,20 +654,33 @@ async def download_track_slskd(
                 )
 
                 if is_download_completed and downloaded_file:
-                    rename_success = await _rename_slskd_download(
+                    resolved_path = _resolve_downloaded_file(
+                        downloaded_file, preexisting_paths
+                    )
+                    if not resolved_path:
+                        logger.warning(
+                            f"[{i}/{len(candidates)}] Could not locate downloaded file, deleting nothing"
+                        )
+                        continue
+
+                    placed_path = await _rename_slskd_download(
                         downloaded_file=downloaded_file,
                         artist_name=artist_name,
                         track_name=track_name,
                         album_name=album_name,
+                        lossless_only=lossless_only,
+                        resolved_path=resolved_path,
                     )
 
-                    if rename_success:
-                        return True
+                    if placed_path:
+                        return placed_path
 
                     logger.error(
                         f"[{i}/{len(candidates)}] Download succeeded but failed to rename track, deleting candidate"
                     )
-                    _delete_downloaded_file(downloaded_file)
+                    _delete_downloaded_file(
+                        downloaded_file, resolved_path=resolved_path
+                    )
                 else:
                     logger.warning(
                         f"[{i}/{len(candidates)}] Download failed or incomplete, skipping candidate"
@@ -572,11 +693,11 @@ async def download_track_slskd(
         logger.warning(
             f"All {len(candidates)} candidate(s) exhausted for: {search_query}"
         )
-        return False
+        return None
     except (httpx.HTTPError, ValueError, KeyError) as e:
         logger.error(f"Failed to download '{search_query}': {e}")
 
-        return False
+        return None
     finally:
         if search_id:
             await _delete_slskd_search(search_id)

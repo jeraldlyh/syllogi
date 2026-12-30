@@ -11,11 +11,16 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useLibraryTrack } from "@/hooks/useLibrary";
-import { useState } from "react";
+import { LibraryTrackDetail, useLibraryTrack } from "@/hooks/useLibrary";
+import { useRef, useState } from "react";
 import { EditorBody } from "./library-editor-body";
 
 const PLACEHOLDER_ROWS = [0, 1, 2, 3, 4];
+
+type EditorView =
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "detail"; detail: LibraryTrackDetail };
 
 const EditorSkeleton = () => (
   <div className="flex flex-col gap-4 px-4 pb-8">
@@ -39,6 +44,7 @@ export const LibraryEditor = ({ path, onClose, onSaved }: IProps) => {
   const { data, isLoading, isError } = useLibraryTrack(path);
   const [isDirty, setIsDirty] = useState(false);
   const [isConfirmingClose, setIsConfirmingClose] = useState(false);
+  const lastView = useRef<EditorView>({ kind: "loading" });
 
   const close = (): void => {
     setIsDirty(false);
@@ -47,9 +53,25 @@ export const LibraryEditor = ({ path, onClose, onSaved }: IProps) => {
   };
 
   const renderContent = (): React.JSX.Element => {
-    if (isLoading || (!data && !isError)) return <EditorSkeleton />;
+    let view: EditorView = lastView.current;
 
-    if (isError || !data) {
+    if (path) {
+      if (isLoading || (!data && !isError)) {
+        view = { kind: "loading" };
+      } else if (!data) {
+        view = { kind: "error" };
+      } else {
+        view = { kind: "detail", detail: data };
+      }
+
+      lastView.current = view;
+    }
+
+    if (view.kind === "loading") {
+      return <EditorSkeleton />;
+    }
+
+    if (view.kind === "error") {
       return (
         <div className="flex flex-col items-center gap-2 px-4 py-16 text-center">
           <Text
@@ -68,8 +90,8 @@ export const LibraryEditor = ({ path, onClose, onSaved }: IProps) => {
 
     return (
       <EditorBody
-        key={data.path}
-        detail={data}
+        key={view.detail.path}
+        detail={view.detail}
         onSaved={onSaved}
         onDirtyChange={setIsDirty}
       />

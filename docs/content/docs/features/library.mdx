@@ -63,6 +63,52 @@ Each row shows how many of the seven editable tags the file has, so gaps are vis
 
 </Tabs>
 
+## Editor tabs
+
+The right side of the editor looks up missing details. Each tab shows whether that item is set:
+
+- **Recording** searches MusicBrainz and fills in the matching tags.
+- **Lyrics** searches LRCLIB and previews synced or plain lyrics.
+- **Cover art** finds covers for the track.
+
+A tick beside a length means it matches your file. Recording and lyrics picks only fill the fields, so use `Save changes` to write them to the file.
+
+## Cover art
+
+Downloads get cover art automatically when the file has none. To change it, open the `Cover art` tab or click the cover in the editor header, then compare the current cover with matches from Cover Art Archive and Deezer.
+
+- The search uses the saved artist, album and recording, so save tag changes first.
+- Replacing or removing a cover writes to the file right away, separately from `Save changes`.
+- Replacing a cover removes any other pictures embedded in the file.
+
+## Upgrade to FLAC
+
+With [slskd](/docs/features/downloads) connected, `Upgrade to FLAC` in the editor replaces an `.mp3` or `.opus` file with a lossless copy from Soulseek. Upgrades are started one track at a time. The track needs artist and title tags and no unsaved changes; if the button is disabled, it shows why.
+
+- **Matching** is strict to avoid replacing your file with the wrong song. The file name must match the title, the path must include the artist, and the length must be within 10 seconds when known.
+- **Your original** is deleted only after the FLAC is downloaded and tagged. If anything fails before that, it stays.
+- **Location** follows the tags: `{DOWNLOAD_DIR}/{Artist}/{Album}/{Title}.flac`. The upgrade stops if a FLAC is already there.
+- **Playlists** that contained the track get the new file in the same position, including playlists syllogi does not manage.
+
+<Callout type="warn" title="Some tags are not copied">
+Title, artists, album, album artist, date, genres, lyrics, recording, and track and disc numbers carry over from your original. Other tags, such as composer, comments and custom tags, do not, and cannot be recovered once the original is deleted.
+</Callout>
+
+On Navidrome, smart playlists and playlists synced from files are skipped, and `NAVIDROME_USERNAME` must be an admin to update other users' playlists.
+
+### Recent Upgrades
+
+The table at the top of the Library tab shows the 10 latest upgrades:
+
+| Outcome        | Meaning                                                                   |
+| -------------- | ------------------------------------------------------------------------- |
+| Queued         | Waiting to start                                                          |
+| Finding a FLAC | Searching, downloading or updating playlists                              |
+| Upgraded       | Replaced with a FLAC; a warning lists any playlists that were not updated |
+| Not upgraded   | The reason is shown, and the original is normally kept (see below)        |
+
+A restart during an upgrade also shows as `Not upgraded`, even if the FLAC was already in place. Rescan the library to check the file before starting it again.
+
 ## Duplicates and empty folders
 
 - **Duplicates** groups by artist + title (filename fallback). Delete removes from disk but never the last copy.

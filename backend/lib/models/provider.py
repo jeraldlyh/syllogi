@@ -21,6 +21,15 @@ class ProviderUser:
 
 
 @dataclass
+class ProviderPlaylistEntry:
+    """An ordered playlist entry, including missing entries when exposed."""
+
+    entry_id: str
+    track_id: str
+    is_missing: bool = False
+
+
+@dataclass
 class ProviderTrack:
     """A track in a music server."""
 
@@ -32,6 +41,7 @@ class ProviderTrack:
     artists: list[str] = field(default_factory=list)
     duration_ticks: int = 0
     year: str = ""
+    path: str = ""
 
     def is_not_found(self) -> bool:
         return not self.id
@@ -46,6 +56,7 @@ class ProviderTrack:
             "artists": self.artists,
             "duration_ticks": self.duration_ticks,
             "year": self.year,
+            "path": self.path,
         }
 
 
@@ -55,9 +66,23 @@ class ProviderPlaylist:
 
     id: str = ""
     name: str = ""
+    owner_id: str = ""
 
     def to_dict(self) -> dict[str, str | int | None]:
         return {
             "id": self.id,
             "name": self.name,
+            "owner_id": self.owner_id,
         }
+
+
+class ProviderPlaylistListing(list[ProviderPlaylist]):
+    """Playlists returned by a provider, plus any failures encountered listing them."""
+
+    def __init__(
+        self,
+        playlists: list[ProviderPlaylist] | None = None,
+        failures: list[str] | None = None,
+    ):
+        super().__init__(playlists or [])
+        self.failures: list[str] = list(failures or [])

@@ -47,6 +47,7 @@ class TestGetArtistTrack:
         assert result.track_name == "Celebrity"
         assert result.duration_ms == 195000
         assert result.album_name == "LILAC"
+        assert result.id == "52269c36-7694-4d96-ae3a-1b6ebc7fa945"
 
 
 class TestSearchTracks:
@@ -546,6 +547,52 @@ class TestBrainzmashFailover:
         assert result is None
         assert brainzmash_route.call_count == 3
         assert musicbrainz_route.call_count == 3
+
+
+class TestGetRecordingReleases:
+    @respx.mock
+    async def test_deduplicates_and_caps_releases(self):
+        releases = [
+            {
+                "id": f"rel-{index}",
+                "title": f"Release {index}",
+                "artist-credit": [{"name": "IU"}],
+            }
+            for index in range(8)
+        ]
+        releases.append({"id": "rel-0", "title": "Duplicate"})
+        respx.get("https://api.brainzmash.cc/ws/2/recording/rec-1").mock(
+            return_value=httpx.Response(200, json={"releases": releases})
+        )
+
+        provider = _make_provider()
+        result = await provider.get_recording_releases("rec-1")
+
+        assert len(result) == 6
+        assert result[0] == {
+            "id": "rel-0",
+            "title": "Release 0",
+            "artist_name": "IU",
+        }
+        assert len({release["id"] for release in result}) == 6
+
+    @respx.mock
+    async def test_searches_release_groups(self):
+        route = respx.get("https://api.brainzmash.cc/ws/2/release-group").mock(
+            return_value=httpx.Response(
+                200, json=load_fixture("musicbrainz/release-groups")
+            )
+        )
+
+        provider = _make_provider()
+        result = await provider.search_release_groups(
+            artist_name="IU", album_name="LILAC", limit=2
+        )
+
+        assert len(result) <= 2
+        assert route.calls.last.request.url.params["query"] == (
+            'release-group:"LILAC" AND artist:"IU"'
+        )
 
 
 class TestRateLimitRetry:

@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -44,11 +45,7 @@ export const Logs = () => {
 
   const renderContent = (): React.JSX.Element => {
     if (isLoading) {
-      return (
-        <div className="flex h-full items-center justify-center">
-          <Text className="text-muted-foreground italic" value="Loading..." />
-        </div>
-      );
+      return <TableSkeleton className="h-6" />;
     }
 
     if (isError) {

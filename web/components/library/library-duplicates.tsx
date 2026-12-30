@@ -1,3 +1,4 @@
+import { TableSkeleton } from "@/components/common/table-skeleton";
 import { Text } from "@/components/common/text";
 import {
   AlertDialog,
@@ -18,7 +19,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   DuplicateGroup,
   deleteLibraryTracks,
@@ -29,8 +29,6 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { LibraryDuplicateRow } from "./library-duplicate-row";
 import { cn } from "@/lib/utils";
-
-const PLACEHOLDER_ROWS = [0, 1, 2, 3, 4];
 
 interface IProps {
   open: boolean;
@@ -123,13 +121,7 @@ export const LibraryDuplicates = ({
 
   const renderContent = (): React.JSX.Element => {
     if (isLoading && !data) {
-      return (
-        <div className="flex flex-col gap-2">
-          {PLACEHOLDER_ROWS.map((row) => (
-            <Skeleton key={row} className="h-6 w-full" />
-          ))}
-        </div>
-      );
+      return <TableSkeleton className="h-6" />;
     }
 
     if (isError) {

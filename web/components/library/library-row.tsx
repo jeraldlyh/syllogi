@@ -6,7 +6,8 @@ import { LibraryTrack } from "@/hooks/useLibrary";
 import {
   cn,
   formatClock,
-  formatDateTime,
+  formatDate,
+  formatTime,
   removeFileExtension,
 } from "@/lib/utils";
 import { ChevronRight } from "lucide-react";
@@ -41,6 +42,9 @@ export const LibraryRow = ({
   onOpen: (path: string) => void;
 }) => {
   const incomplete = !track.tags.artist || !track.tags.album;
+  const modifiedAt = track.mtime
+    ? new Date(track.mtime * 1000).toISOString()
+    : null;
 
   return (
     <TableRow
@@ -97,14 +101,14 @@ export const LibraryRow = ({
       </TableCell>
       <TableCell className="hidden md:table-cell">
         <Text
-          mono
           muted
-          className="text-xs"
-          value={
-            track.mtime
-              ? formatDateTime(new Date(track.mtime * 1000).toISOString())
-              : ""
-          }
+          className="text-xs tabular-nums"
+          value={formatDate(modifiedAt)}
+        />
+        <Text
+          muted
+          className="text-xs tabular-nums"
+          value={formatTime(modifiedAt)}
         />
       </TableCell>
       <TableCell>
