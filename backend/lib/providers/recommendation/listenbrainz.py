@@ -153,7 +153,7 @@ class ListenBrainzRecommendationProvider(RecommendationSourceProvider):
 
         data = await self._listenbrainz(
             f"/1/stats/user/{username}/recordings",
-            params={"count": limit, "range": period},
+            params={"count": limit, "range": range_map[period]},
         )
 
         if not data or "payload" not in data:
